@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RealtimeClient } from "./api";
 import { AudioEngine, concatFloat32, encodeWav } from "./audio";
+import LongAudio from "./LongAudio";
+import { ScenePlaceholder, TabBar } from "./TabBar";
 
 const SR = 16000;
 
@@ -107,6 +109,8 @@ export default function App() {
   const [pdRampMs, setPdRampMs] = useState(128);
   const [pdSessions, setPdSessions] = useState(null);
   const [pdBusy, setPdBusy] = useState(false);
+  // 场景外壳（U7 / W3）：实时页保持原状，其余场景按需渲染
+  const [scene, setScene] = useState("live");
 
   const engineRef = useRef(null);
   const clientRef = useRef(null);
@@ -595,9 +599,20 @@ export default function App() {
   const busy = ["loading", "enroll-recording", "enrolling", "streaming", "stopping"].includes(phase);
   const connected = !!clientRef.current;
 
+  if (scene !== "live") {
+    return (
+      <div className="app">
+        <div className="grain" aria-hidden="true" />
+        <TabBar scene={scene} onChange={setScene} />
+        {scene === "long" ? <LongAudio /> : <ScenePlaceholder scene={scene} />}
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <div className="grain" aria-hidden="true" />
+      <TabBar scene={scene} onChange={setScene} />
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">

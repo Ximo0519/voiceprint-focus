@@ -1211,6 +1211,25 @@ def api_job_cancel(job_id: str):
     return job.to_dict()
 
 
+@app.get("/api/jobs/{job_id}/audio")
+def api_job_audio(job_id: str):
+    """下发 job 产出的音频；只允许 uploads 目录内的文件。"""
+    try:
+        job = job_store.get(job_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "非法 job id"})
+    if job is None:
+        return JSONResponse(status_code=404, content={"error": "job 不存在"})
+    p = (job.artifacts or {}).get("audio_path")
+    if not p:
+        return JSONResponse(status_code=404, content={"error": "该 job 没有音频产物"})
+    ap = os.path.abspath(p)
+    root = os.path.abspath(UPLOAD_DIR)
+    if not ap.startswith(root + os.sep) or not os.path.isfile(ap):
+        return JSONResponse(status_code=404, content={"error": "产物不存在"})
+    return FileResponse(ap, media_type="audio/wav", filename=os.path.basename(ap))
+
+
 if os.path.isdir(FRONT_DIR):
     app.mount("/", StaticFiles(directory=FRONT_DIR, html=True), name="frontend")
 
