@@ -82,7 +82,7 @@ def start(profile: str, input_spec: str, output_spec: str, post_denoise: str) ->
             return {"ok": False, "error": "虚拟麦克风已在运行", "status": status()}
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         cmd = [sys.executable, "-m", "vmic", "run",
-               "--profile", profile, "--threads", "1", "--buffer", "60",
+               "--profile", profile, "--threads", "1", "--buffer", "40",
                "--post-denoise", post_denoise or "on", "--no-hotkey"]
         if input_spec:
             cmd += ["--input", input_spec]

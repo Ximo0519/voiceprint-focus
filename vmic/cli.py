@@ -278,8 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--threads", type=int, default=1, help="ONNX intra-op 线程数")
     pr.add_argument("--post-denoise", choices=["on", "off"], default="on",
                     help="后置降噪初始状态（运行中可热键切换）")
-    pr.add_argument("--buffer", type=int, default=60,
-                    help="输出抖动缓冲 ms（默认 60；实测 40 每分钟约 5 次欠载，改 40 只是回退选项）")
+    pr.add_argument("--buffer", type=int, default=40,
+                    help="输出抖动缓冲 ms（默认 40；实测 60 未能减少欠载——4 次全部出现在起播前 5 秒，属启动瞬态）")
     pr.add_argument("--hotkey", default="ctrl+alt+d", help="降噪切换热键")
     pr.add_argument("--no-hotkey", action="store_true", help="不注册热键")
     pr.add_argument("--seconds", type=float, default=0.0, help="跑多少秒后自动结束（0=一直跑）")
