@@ -1044,3 +1044,12 @@ button { font-family: inherit; }
 .s1-out { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
 .s1-out audio { width: 100%; }
 .s1-note { margin-top: 16px; font-size: 12px; color: var(--faint); line-height: 1.7; }
+.s1-sep { border: 0; border-top: 1px solid var(--line-soft); margin: 18px 0; }
+.s1-field { display: flex; flex-direction: column; gap: 6px; flex: 1; font-size: 12px; color: var(--dim); }
+.s1-field select {
+  font: 13px/1.2 var(--font-mono, monospace);
+  color: var(--ink);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  padding: 9px 10px;
+}

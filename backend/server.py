@@ -74,8 +74,9 @@ FRONT_DIR = os.path.join(APP_DIR, "frontend", "dist")
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 import media  # noqa: E402
+import longtask  # noqa: E402
 from jobs import JobStore  # noqa: E402
-from jobqueue import JobQueue  # noqa: E402
+from jobqueue import JobCanceled, JobQueue  # noqa: E402
 from modules.registry import ModuleRegistry  # noqa: E402
 SR = 16000
 # 录制注册上限：与 vad_report 的时长闸门共用同一口径（engine.ENROLL_DUR_MAX）
@@ -1134,8 +1135,87 @@ def _job_media_import(job, ctx):
     }
 
 
-job_queue = JobQueue(job_store, {"media.import": _job_media_import})
+def _read_wav_16k(path: str) -> np.ndarray:
+    with wave.open(path, "rb") as w:
+        if w.getframerate() != SR or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise ValueError("源音频必须是 16 kHz / 单声道 / PCM16")
+        raw = w.readframes(w.getnframes())
+    return np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+
+
+def _job_tse_long(job, ctx):
+    """一个 job = 一个 session = 整个文件；取消即丢弃，不续跑。"""
+    src = job.meta["audio_path"]
+    out = job.meta["out_path"]
+    enroll_id = (job.meta.get("enroll_id") or "").strip()
+    if enroll_id:
+        reg = _load_registration(enroll_id)
+        if reg is None:
+            raise ValueError(f"注册不存在: {enroll_id}")
+        E, g, _meta = reg
+    else:
+        E, g = _demo_reg()
+    x = _read_wav_16k(src)
+    ctx.progress(0.01)
+    try:
+        res = longtask.process_file_to_wav(
+            x, E, g, out,
+            step_path=os.path.join(MODEL_DIR, "step.onnx"),
+            threads=INFER_THREADS,
+            post_denoise=STATE["post_denoise"],
+            on_progress=lambda p: ctx.progress(0.02 + 0.97 * p),
+            should_cancel=ctx.should_cancel,
+        )
+    except longtask.Cancelled:
+        raise JobCanceled()
+    return {**res, "enroll_id": enroll_id, "source_job": job.meta.get("source_job", "")}
+
+
+job_queue = JobQueue(
+    job_store, {"media.import": _job_media_import, "tse.long": _job_tse_long})
 job_queue.start()
+
+
+@app.get("/api/registrations")
+def api_registrations(limit: int = 50):
+    items = _list_registrations(limit=max(1, min(limit, 100)))
+    out = []
+    for m in items:
+        rid = m.get("id") or ""
+        if not rid:
+            continue
+        out.append({
+            "id": rid,
+            "name": m.get("name") or m.get("filename") or rid,
+            "seconds": m.get("duration_s"),
+            "ts": m.get("ts", ""),
+            "source": m.get("source", ""),
+        })
+    return {"registrations": out}
+
+
+@app.post("/api/jobs/{job_id}/extract")
+def api_job_extract(job_id: str, enroll_id: str = ""):
+    """对已抽好音轨的 job 发起声纹提取（新建一个 tse.long job）。"""
+    try:
+        src_job = job_store.get(job_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "非法 job id"})
+    if src_job is None:
+        return JSONResponse(status_code=404, content={"error": "job 不存在"})
+    if src_job.status != "done":
+        return JSONResponse(status_code=409, content={"error": "音轨尚未提取完成"})
+    p = (src_job.artifacts or {}).get("audio_path")
+    if not p or not os.path.isfile(p):
+        return JSONResponse(status_code=404, content={"error": "音轨产物不存在"})
+    rid = (enroll_id or "").strip()
+    if rid and _load_registration(rid) is None:
+        return JSONResponse(status_code=404, content={"error": f"注册不存在: {rid}"})
+    out = os.path.join(UPLOAD_DIR, f"tse_{job_id}.wav")
+    job = job_queue.submit("tse.long", {
+        "audio_path": p, "out_path": out, "enroll_id": rid, "source_job": job_id,
+    })
+    return {"job_id": job.id, "status": job.status}
 
 
 @app.get("/api/modules")
@@ -1168,9 +1248,9 @@ async def api_media_import(file: UploadFile = File(...)):
                         f"文件过大：超过上限 {media.MAX_BYTES // 1024 // 1024}MB")
                 f.write(chunk)
         media.validate_upload(name, size)
-        # 同目录换 .wav，job 产物路径在入队前就确定，便于前端提前轮询
+        # 同目录换 <stem>_16k.wav：避免 wav 上传时输入/输出同名（ffmpeg 会拒绝）
         stem = os.path.splitext(os.path.basename(tmp))[0]
-        dst = os.path.join(UPLOAD_DIR, f"{stem}.wav")
+        dst = os.path.join(UPLOAD_DIR, f"{stem}_16k.wav")
         job = job_queue.submit("media.import", {
             "src_path": tmp, "dst_path": dst, "filename": name, "size_bytes": size,
         })
