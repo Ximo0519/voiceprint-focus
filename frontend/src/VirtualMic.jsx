@@ -11,6 +11,7 @@ export default function VirtualMic({ onGotoLive }) {
   const [inDev, setInDev] = useState("");
   const [outDev, setOutDev] = useState("");
   const [pd, setPd] = useState("on");
+  const [cableLike, setCableLike] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -20,8 +21,12 @@ export default function VirtualMic({ onGotoLive }) {
       setEps(e);
       if (e.ok) {
         const outs = e.outputs || [];
-        const virt = outs.find((d) => d.virtual);
-        setOutDev((cur) => cur || virt?.name || outs[0]?.name || "");
+        // 优先选真正的虚拟声卡驱动（CABLE/VoiceMeeter）；Steam Streaming 一类
+        // 虽然名字里带 "streaming"，但通常不会出现在别的软件的麦克风列表里
+        const rank = (n) => (/cable|voicemeeter|virtual audio/i.test(n) ? 0 : 1);
+        const virt = outs.filter((d) => d.virtual).sort((a, b) => rank(a.name) - rank(b.name));
+        setOutDev((cur) => cur || virt[0]?.name || outs[0]?.name || "");
+        setCableLike(virt.some((d) => rank(d.name) === 0));
         const ins = e.inputs || [];
         const mic = ins.find((d) => !d.virtual && /wasapi/i.test(d.hostapi)) || ins[0];
         setInDev((cur) => cur || mic?.name || "");
@@ -130,6 +135,13 @@ export default function VirtualMic({ onGotoLive }) {
                 未检测到虚拟声卡。需要先安装 VB-CABLE（或 VoiceMeeter / Virtual Audio Cable），
                 安装后重启音频服务并点「刷新端点」。安装前本页的「启动」会输出到普通扬声器，
                 别的软件无法把它当麦克风。
+              </div>
+            )}
+            {virtOuts.length > 0 && cableLike === false && (
+              <div className="s1-warn">
+                检测到的虚拟端点只有 Steam Streaming 一类（如「Steam Streaming Speakers」）。
+                它们通常不会出现在 Zoom / 腾讯会议的麦克风列表里，不能当作虚拟麦克风使用。
+                要真正让其他软件选到，需安装 VB-CABLE，然后刷新端点。
               </div>
             )}
             <div className="s1-row">
