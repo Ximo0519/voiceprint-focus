@@ -75,6 +75,7 @@ if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 import media  # noqa: E402
 import longtask  # noqa: E402
+import vmic_api  # noqa: E402
 from jobs import JobStore  # noqa: E402
 from jobqueue import JobCanceled, JobQueue  # noqa: E402
 from modules.registry import ModuleRegistry  # noqa: E402
@@ -1221,6 +1222,37 @@ def api_job_extract(job_id: str, enroll_id: str = ""):
 @app.get("/api/modules")
 def api_modules():
     return module_registry.to_dict()
+
+
+@app.get("/api/vmic/endpoints")
+def api_vmic_endpoints():
+    return vmic_api.endpoints()
+
+
+@app.get("/api/vmic/status")
+def api_vmic_status():
+    return vmic_api.status()
+
+
+@app.post("/api/vmic/start")
+def api_vmic_start(profile: str = "", input: str = "", output: str = "",
+                   post_denoise: str = "on"):
+    rid = (profile or "").strip()
+    if not rid:
+        return JSONResponse(status_code=400, content={"error": "请先选择一个声纹档案"})
+    if _load_registration(rid) is None:
+        return JSONResponse(status_code=404, content={"error": f"注册不存在: {rid}"})
+    if post_denoise not in ("on", "off"):
+        post_denoise = "on"
+    res = vmic_api.start(rid, (input or "").strip(), (output or "").strip(), post_denoise)
+    if not res.get("ok"):
+        return JSONResponse(status_code=409, content=res)
+    return res
+
+
+@app.post("/api/vmic/stop")
+def api_vmic_stop():
+    return vmic_api.stop()
 
 
 @app.get("/api/media/check")

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RealtimeClient } from "./api";
 import { AudioEngine, concatFloat32, encodeWav } from "./audio";
 import LongAudio from "./LongAudio";
-import { ScenePlaceholder, TabBar } from "./TabBar";
+import Meeting from "./Meeting";
+import VirtualMic from "./VirtualMic";
+import { TabBar } from "./TabBar";
 
 const SR = 16000;
 
@@ -604,7 +606,9 @@ export default function App() {
       <div className="app">
         <div className="grain" aria-hidden="true" />
         <TabBar scene={scene} onChange={setScene} />
-        {scene === "long" ? <LongAudio /> : <ScenePlaceholder scene={scene} />}
+        {scene === "long" && <LongAudio />}
+        {scene === "meeting" && <Meeting />}
+        {scene === "vmic" && <VirtualMic onGotoLive={() => setScene("live")} />}
       </div>
     );
   }
