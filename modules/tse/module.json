@@ -1,0 +1,14 @@
+{
+  "name": "tse",
+  "version": "0.1.0",
+  "title": "声纹提取（长音频 / 实时）",
+  "core_api": ">=0.1,<1",
+  "assets": [
+    { "path": "../../models/x16_stream/enroll.onnx", "kind": "model", "sha256": "" },
+    { "path": "../../models/x16_stream/step.onnx", "kind": "model", "sha256": "" }
+  ],
+  "license": [
+    { "name": "WeSep / BSRNN 底座", "note": "见 docs/ 许可说明" }
+  ],
+  "ui": { "tab": "extract", "order": 2, "requires": ["core"] }
+}

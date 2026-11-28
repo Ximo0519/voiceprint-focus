@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import struct
+import sys
 import time
 import wave
 import weakref
@@ -69,6 +70,13 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_DIR = os.path.join(APP_DIR, "models", "x16_stream")
 DEMO_DIR = os.path.join(APP_DIR, "backend", "assets", "demo")
 FRONT_DIR = os.path.join(APP_DIR, "frontend", "dist")
+# 模块注册表位于 app/modules（与 backend 平级），需把 app 根加入搜索路径
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+import media  # noqa: E402
+from jobs import JobStore  # noqa: E402
+from jobqueue import JobQueue  # noqa: E402
+from modules.registry import ModuleRegistry  # noqa: E402
 SR = 16000
 # 录制注册上限：与 vad_report 的时长闸门共用同一口径（engine.ENROLL_DUR_MAX）
 MAX_ENROLL_S = ENROLL_DUR_MAX
@@ -1100,9 +1108,111 @@ async def ws_endpoint(ws: WebSocket):
             worker_task.cancel()
 
 
+# ---------------------------------------------------------------- 模块 + job（U7 / W1 / W2 / S1）
+JOBS_DIR = os.environ.get("VF_JOBS_DIR", os.path.join(APP_DIR, "backend", "data", "jobs"))
+UPLOAD_DIR = os.environ.get("VF_UPLOAD_DIR", os.path.join(APP_DIR, "backend", "data", "uploads"))
+job_store = JobStore(JOBS_DIR)
+module_registry = ModuleRegistry(os.path.join(APP_DIR, "modules"))
+module_registry.discover()
+
+
+def _job_media_import(job, ctx):
+    """场景一：上传文件 → 校验 → 抽 16k 单声道 WAV。"""
+    src, dst = job.meta["src_path"], job.meta["dst_path"]
+    ctx.progress(0.05)
+    info = media.probe(src)
+    ctx.check_cancel()
+    ctx.progress(0.2)
+    out = media.extract_audio(src, dst)
+    ctx.check_cancel()
+    return {
+        "audio_path": dst,
+        "duration_s": out["duration_s"],
+        "sample_rate": 16000,
+        "channels": 1,
+        "source_name": job.meta.get("filename", ""),
+    }
+
+
+job_queue = JobQueue(job_store, {"media.import": _job_media_import})
+job_queue.start()
+
+
+@app.get("/api/modules")
+def api_modules():
+    return module_registry.to_dict()
+
+
+@app.get("/api/media/check")
+def api_media_check():
+    ok = media.find_ffmpeg() is not None and media.find_ffprobe() is not None
+    return {"ok": ok, "hint": "" if ok else media.install_hint()}
+
+
+@app.post("/api/media/import")
+async def api_media_import(file: UploadFile = File(...)):
+    name = file.filename or "upload"
+    ext = os.path.splitext(name)[1].lower()
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    tmp = os.path.join(UPLOAD_DIR, f"up_{int(time.time() * 1000)}{ext}")
+    size = 0
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > media.MAX_BYTES:
+                    raise media.MediaError(
+                        f"文件过大：超过上限 {media.MAX_BYTES // 1024 // 1024}MB")
+                f.write(chunk)
+        media.validate_upload(name, size)
+        # 同目录换 .wav，job 产物路径在入队前就确定，便于前端提前轮询
+        stem = os.path.splitext(os.path.basename(tmp))[0]
+        dst = os.path.join(UPLOAD_DIR, f"{stem}.wav")
+        job = job_queue.submit("media.import", {
+            "src_path": tmp, "dst_path": dst, "filename": name, "size_bytes": size,
+        })
+        return {"job_id": job.id, "status": job.status}
+    except media.MediaError as e:
+        try:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@app.get("/api/jobs")
+def api_jobs(limit: int = 20):
+    return {"jobs": [j.to_dict() for j in job_store.list(limit=max(1, min(limit, 100)))]}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_job(job_id: str):
+    try:
+        job = job_store.get(job_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "非法 job id"})
+    if job is None:
+        return JSONResponse(status_code=404, content={"error": "job 不存在"})
+    return job.to_dict()
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def api_job_cancel(job_id: str):
+    try:
+        job = job_queue.cancel(job_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "非法 job id"})
+    except KeyError:
+        return JSONResponse(status_code=404, content={"error": "job 不存在"})
+    return job.to_dict()
+
+
 if os.path.isdir(FRONT_DIR):
     app.mount("/", StaticFiles(directory=FRONT_DIR, html=True), name="frontend")
-
 
 def main():
     import uvicorn

@@ -23,6 +23,8 @@ models/
 *.zip
 
 # --- 隐私数据与采集/诊断产物 ---
+backend/data/
+.backup/
 backend/enrollments/
 backend/captures/
 backend/campp_diag/

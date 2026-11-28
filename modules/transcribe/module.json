@@ -1,0 +1,15 @@
+{
+  "name": "transcribe",
+  "version": "0.1.0",
+  "title": "会议转录（说话人 + 字幕）",
+  "core_api": ">=0.1,<1",
+  "assets": [
+    { "path": "assets/diarization", "kind": "model-dir", "sha256": "" },
+    { "path": "assets/asr", "kind": "model-dir", "sha256": "" }
+  ],
+  "license": [
+    { "name": "sherpa-onnx", "note": "Apache-2.0（待核模型许可）" },
+    { "name": "Paraformer", "note": "模型许可待核" }
+  ],
+  "ui": { "tab": "transcribe", "order": 3, "requires": ["core"] }
+}

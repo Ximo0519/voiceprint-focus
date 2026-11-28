@@ -1,0 +1,13 @@
+{
+  "name": "vmic",
+  "version": "0.1.0",
+  "title": "虚拟麦克风",
+  "core_api": ">=0.1,<1",
+  "assets": [
+    { "path": "../../vmic", "kind": "code", "sha256": "" }
+  ],
+  "license": [
+    { "name": "VB-CABLE", "note": "Donationware；随包分发需保留 VB-Audio 标识与捐赠入口" }
+  ],
+  "ui": { "tab": "vmic", "order": 4, "requires": ["core", "tse"] }
+}
