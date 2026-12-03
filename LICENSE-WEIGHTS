@@ -39,13 +39,13 @@ LICENSE-WEIGHTS
 
 3. 非商用限制的来源（硬阻断）
 
-3.1 ESC-50 数据集（**CC BY-NC**，非商业）经 **T2 教师蒸馏**与 **S4 → S5 加噪
+3.1 ESC-50 数据集（**CC BY-NC 3.0**，非商业）经 **T2 教师蒸馏**与 **S4 → S5 加噪
     分支**进入 S5 训练（见 `NOTICE` 第 3.2 节；`exp_data.py` 载入
     `esc50_16k/train.npy` 作为噪声源）。
 3.2 因此，S5 权重属于含非商业许可数据训练产物的衍生分发，**不满足商业再分发
     条件**；即使本仓库代码为 Apache-2.0，也不改变这一结论。
-3.3 ESC-50 的具体版本号（仓库原文为 CC BY-NC 3.0，现有口径记为 4.0）仍待确认；
-    无论版本号如何，“非商业”限制均成立。
+3.3 ESC-50 的许可为 **CC BY-NC 3.0**（Creative Commons Attribution-NonCommercial
+    3.0 Unported，依据其仓库 `LICENSE` 原文）；“非商业”限制成立。
 
 ---
 
@@ -62,7 +62,7 @@ LICENSE-WEIGHTS
 > This model is a derivative of WeSep (wenet-e2e/WeSep) and uses a speaker
 > encoder from WeSpeaker (wenet-e2e/WeSpeaker). Speaker embeddings were
 > pretrained on VoxCeleb1 (CC BY 4.0), copyright remains with the original
-> owners of the video. Training used ESC-50 (CC BY-NC) as a noise source;
+> owners of the video. Training used ESC-50 (CC BY-NC 3.0) as a noise source;
 > therefore this model is released for research use only.
 
 ---
@@ -83,4 +83,4 @@ LICENSE-WEIGHTS
 6.1 本许可**不授予**任何训练数据（ESC-50、VoxCeleb、AISHELL 等）的权利；
     使用者如需这些数据，须自行获取并遵守其各自许可。
 6.2 本许可不构成法律意见；商业授权、例外许可与条款解释请联系权利人。
-6.3 适用法律与争议解决方式、联系方式：**[待确认]**（发布前由权利人填写）。
+6.3 适用法律与争议解决方式、联系方式：**[未锁定]**（发布前由权利人填写）。

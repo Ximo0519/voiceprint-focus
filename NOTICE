@@ -8,7 +8,7 @@ NOTICE
 
 说明
 ----
-- 本文件只陈述可核验事实与条款，不构成法律意见；无法核实的项目显式标注 **[待确认]**。
+- 本文件只陈述可核验事实与条款，不构成法律意见；无法核实的项目显式标注 **[未锁定]**。
 - **代码**：本仓库原创代码以 **Apache License 2.0**（见 `LICENSE`）授权；衍生自上游
   Apache-2.0 项目的部分，在保留署名、许可与修改声明的前提下同样可商用。
 - **权重**：单独按 **Research Use Only** 授权（见 `LICENSE-WEIGHTS`），**不得**标为
@@ -29,16 +29,16 @@ BSRNN / ResRNN / BSNet 骨架、STFT / iSTFT 与复数掩码张量流。
 
 许可：上游声明 Apache License 2.0。**注意**：该分支根目录 `LICENSE` 此前核验为
 HTTP 404（同一路径在 `master` 为 200），文件头声明存在但分支整体许可意图
-**[待确认]**。上游 commit hash 本轮**未锁定** [待确认]；训练侧配置记录见
+**[未锁定]**。上游 commit hash 本轮**未锁定**；训练侧配置记录见
 `wesep_pretrained/config.yaml`。
 
 本仓库对上游实现的修改点（对应 Apache-2.0 §4(b) 的“显著修改声明”）：
 
 1. 时间轴 BLSTM → **单向因果 LSTM**，逐 chunk 缓存 `(h, c)`；
 2. 三处跨时间 GroupNorm → **PerFrameNorm**（逐帧、频率维统计，affine 承接）；
-3. `band_comm`：上游双向 `ResRNN` → w14 阶段改为单向因果 `CausalResRNN`；
-   S5 确认该轴实为**频带轴**后改为频带轴双向 LSTM（`BiCommCausalBSNet`），
-   时间轴仍保持单向因果（0 ms 额外延迟）；
+3. `band_comm` 三段血缘：上游为**双向** `ResRNN`；w14 阶段改为**时间轴单向因果**
+   `CausalResRNN`；S5 确认该轴实为**频带轴**后，在频带轴**恢复双向** LSTM
+   （`BiCommCausalBSNet`），时间轴仍保持单向因果（0 ms 额外延迟）；
 4. **移除 utterance 级 1×192 条件向量广播与原拼接通路**，改为 TF-Map 分支；
 5. 新增**有界前瞻** `la_lstm`（S=8，块内 7 帧前瞻）；
 6. 特征维 128 → 96，mask 3×，BN / Mask 分组化；
@@ -59,10 +59,10 @@ spk_model_init: ./wespeaker_models/voxceleb_ECAPA512/avg_model.pt
 spksInTrain: 251
 ```
 
-许可：Apache License 2.0（以 WeSpeaker 仓库 `LICENSE` 为准；上游 commit [待确认]）。
+许可：Apache License 2.0（以 WeSpeaker 仓库 `LICENSE` 为准；上游 commit **[未锁定]**）。
 
-参数量：文档口径约 **6.19M**；本机核对 `models/s5_stream/enroll.onnx` 的浮点
-初始化合计 **6.58M**（含非声纹常量），两口径差异 [待确认]。
+参数量：**文档口径约 6.19M / `models/s5_stream/enroll.onnx` 浮点初始化实测 6.58M**；
+两者统计口径不同（实测值含非声纹常量），**差异原因尚未核实**。
 
 修改点：S5 侧替换/裁剪封装（TF-Map 双条件），ECAPA 定义与冻结状态沿用上游。
 
@@ -102,9 +102,9 @@ BSRNN 之上，不改变第 1 节的上游署名义务。
 用途：训练噪声源之一。`exp_data.py` 以 `MV_ESC_NPY=.../esc50_16k/train.npy`
 载入 ESC-50，按 `noise_p` 混入 T2 / S4 / S5 的混合数据。
 
-条款：**CC BY-NC（非商业）**。版本 **[待确认]**：ESC-50 仓库 `LICENSE` 原文为
-CC BY-NC **3.0**；当前口径记为 **4.0**，两者不一致，以原文为准并待书面确认。
-无论版本号如何，非商业限制均成立。
+条款：**CC BY-NC 3.0**（Creative Commons Attribution-NonCommercial 3.0 Unported），
+依据 ESC-50 仓库 `LICENSE` 原文。非商业限制成立；此前记录中的“4.0”为口径笔误，
+已按仓库原文更正为 3.0。
 
 结论：ESC-50 经 **T2 教师蒸馏**与 **S4 → S5 加噪分支**进入 S5 训练，构成
 **非商业使用硬阻断**；S5 权重不得用于任何商业目的。
@@ -120,7 +120,7 @@ CC BY-NC **3.0**；当前口径记为 **4.0**，两者不一致，以原文为�
 
 义务：再分发（仅限研究用途）须署名 **VoxCeleb / WeSpeaker / WeSep**。
 
-风险 [待确认]：VoxCeleb 原始视频版权仍属原所有者；镜像页 “research purposes”
+风险 **[未锁定]**：VoxCeleb 原始视频版权仍属原所有者；镜像页 “research purposes”
 与部分 recipe 文档 “commercial/research” 的表述冲突尚未书面澄清；存在名人
 背书误用风险。
 
@@ -133,7 +133,7 @@ CC BY-NC **3.0**；当前口径记为 **4.0**，两者不一致，以原文为�
 ### 3.4 AISHELL-1 / AISHELL-3
 
 用途：干净语料。AISHELL-1 为 Apache License 2.0（官方页 / OpenSLR SLR33）；
-AISHELL-3 条款本轮未重新核对 [待确认]。音频不随本仓库或权重发布。
+AISHELL-3 条款本轮未重新核对 **[未锁定]**。音频不随本仓库或权重发布。
 
 ### 3.5 MUSAN
 
@@ -180,13 +180,15 @@ AISHELL-3 条款本轮未重新核对 [待确认]。音频不随本仓库或权�
 
 7. 未决事项（发布前需逐项确认）
 
-1. WeSep `wesep_2024` 的 commit hash 与分支整体许可意图 —— [待确认]；
-2. WeSpeaker / VoxCeleb ECAPA512 预训练包的再分发权与上游 commit —— [待确认]；
-3. ESC-50 许可版本（仓库原文 3.0 vs 口径 4.0）—— [待确认]；
-4. VoxCeleb1 商业使用：镜像页与 recipe 文档表述冲突 —— [待确认]；
-5. AISHELL-3 条款 —— [待确认]；
-6. ECAPA 参数量口径（6.19M vs 6.58M）—— [待确认]；
-7. BSRNN / WeSep / VoxCeleb 相关 FTO（专利自由实施）本轮未做 —— [待确认]。
+1. WeSep `wesep_2024` 的 commit hash 与分支整体许可意图 —— **[未锁定]**；
+2. WeSpeaker 与 VoxCeleb ECAPA512 预训练包的再分发权、上游 commit —— **[未锁定]**；
+3. VoxCeleb1 商业使用：镜像页与 recipe 文档表述冲突 —— **[未锁定]**；
+4. AISHELL-3 条款 —— **[未锁定]**；
+5. 权重许可的管辖法与联系方式 —— **[未锁定]**；
+6. BSRNN / WeSep / VoxCeleb 相关 FTO（专利自由实施）本轮未做 —— **[未锁定]**。
+
+已定稿、不再作为未决项：ESC-50 许可为 **CC BY-NC 3.0**（仓库 LICENSE 原文）；
+ECAPA 参数量按“文档 6.19M / 实测 6.58M”并列呈现，差异原因尚未核实但不影响许可结论。
 
 在上述事项有书面结论前，**不要**把 S5 权重描述为“可商用”，也不要称其受
 Apache-2.0 覆盖。代码侧的 Apache-2.0 授权不受第 7 节影响。

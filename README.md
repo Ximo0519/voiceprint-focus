@@ -148,7 +148,7 @@ ResRNN/BSNet 与 STFT/iSTFT 复数掩码张量流衍生自
 [wenet-e2e/WeSpeaker](https://github.com/wenet-e2e/wespeaker)（二者均为 Apache-2.0）；
 具体修改点见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-权重不可商用：ESC-50（CC BY-NC）经 T2 教师蒸馏与 S4→S5 加噪分支进入训练，
+权重不可商用：ESC-50（CC BY-NC 3.0）经 T2 教师蒸馏与 S4→S5 加噪分支进入训练，
 构成非商业硬阻断；VoxCeleb1（CC BY 4.0）经预训练 ECAPA512 形成署名依赖。
 上游署名、数据条款与未决事项见 [NOTICE](NOTICE)。
 
