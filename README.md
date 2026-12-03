@@ -14,8 +14,7 @@
 模型为 S5（`s5-20261202-b`），导出为两个 ONNX：
 `enroll.onnx`（声纹编码）与 `step.onnx`（流式分离）。
 
-训练与评测方法、推理链路、交付形态的全景图见
-**[docs/methodology.svg](docs/methodology.svg)**。评测数据暂不对外披露。
+评测数据暂不对外披露。
 
 ## 仓库结构
 
