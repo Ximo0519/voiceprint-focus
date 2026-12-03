@@ -9,7 +9,10 @@ export class RealtimeClient {
     this.ws = null;
     this.pingTimer = null;
     this.rttMs = null;
-    this.droppedMs = 0;      // 上行因拥塞本地丢弃的音频
+    this.droppedMs = 0;      // 上行未送达的音频（含 WS 未连接与背压两种）
+    this.notOpenMs = 0;      // 其中：WS 未 OPEN 时丢弃
+    this.sentMs = 0;         // 成功写入 WS 的音频
+    this.lastReason = "";    // "ok" | "closed" | "backpressure"
     this.upCapMs = 800;      // 上行待发上限：超过就不再塞入（丢最新）
   }
 
@@ -20,13 +23,23 @@ export class RealtimeClient {
   }
 
   sendAudio(f32) {
-    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    const durMs = (f32.length / 16000) * 1000;
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      // 连接不在：这段音频不可能送达，必须计入丢帧（此前是静默丢弃，导致口径对不上）
+      this.droppedMs += durMs;
+      this.notOpenMs += durMs;
+      this.lastReason = "closed";
+      return false;
+    }
     if (this.bufferedMs() > this.upCapMs) {
       // 发送侧已积压：丢弃这一小段（丢最新），避免把延迟越堆越高
-      this.droppedMs += (f32.length / 16000) * 1000;
+      this.droppedMs += durMs;
+      this.lastReason = "backpressure";
       return false;
     }
     this.ws.send(f32);
+    this.sentMs += durMs;
+    this.lastReason = "ok";
     return true;
   }
 

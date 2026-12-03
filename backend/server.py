@@ -3,11 +3,11 @@
 上行契约
   {"type":"enroll"}            开始注册（随后二进制为 float32 单声道 16k 音频）
   {"type":"start"}             结束注册并开流；服务端做 VAD 质检 + 编码 → {"type":"ready"}
-  二进制 frame                 流式音频（任意长度，建议 8~32ms）
+  二进制 frame                 流式音频（任意长度，建议 10~64ms）
   {"type":"stop"}              结束：补零冲洗尾帧 → 剩余 out → {"type":"done"}
 下行契约
   {"type":"ready", ...}        注册质检结果 / 模型信息
-  {"type":"stats", ...}        每个 32ms chunk 一项（紧接其二进制 out）
+  {"type":"stats", ...}        每个 64ms chunk 一项（紧接其二进制 out）
   二进制 out                   float32 LE 处理后的样本
   {"type":"done","summary":{...}}
   {"type":"error","message":...}
@@ -52,9 +52,6 @@ except ImportError:                                    # noqa: SIM108
     _sf = None
 
 from dsp import HOP, PAD, WIN
-from campp import DIAG_DIR as CAMPP_DIAG_DIR, MODEL_NAME as CAMPP_MODEL_NAME
-from campp import THRESHOLD_REF as CAMPP_THRESHOLD_REF, CamppObserver
-from campp import observe as campp_observe
 from engine import (BYPASS_DWELL_MS, BYPASS_ENTER_MS, BYPASS_EXIT_MS,
                     BYPASS_FORCE_MS, BYPASS_LEVEL_MATCH, BYPASS_PAUSE_ONLY,
                     CAPTURE, CAPTURE_DIR, CAPTURE_MAX_S, HF_SHELF_DB,
@@ -64,10 +61,11 @@ from engine import (BYPASS_DWELL_MS, BYPASS_ENTER_MS, BYPASS_EXIT_MS,
                     PD_FLOOR_DB, POST_DENOISE, SKIP_ABS_DB, SKIP_HOLD_MS, SKIP_SILENT,
                     SKIP_WARM_AFTER, SKIP_WARM_BLOCKS,
                     XFADE_MS, Enroller, StreamSession,
-                    enroll_qc, split_enroll_halves, stats_msg, vad_report)
+                    enroll_qc, stats_msg, vad_report)
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_DIR = os.path.join(APP_DIR, "models", "x16_stream")
+# 单模型：S5（s5-20261202-b）。权重固定放在 models/s5_stream。
+MODEL_DIR = os.path.join(APP_DIR, "models", "s5_stream")
 DEMO_DIR = os.path.join(APP_DIR, "backend", "assets", "demo")
 FRONT_DIR = os.path.join(APP_DIR, "frontend", "dist")
 # 模块注册表位于 app/modules（与 backend 平级），需把 app 根加入搜索路径
@@ -121,20 +119,6 @@ def _env_ms(name: str, default: float) -> float:
         return max(0.0, float(os.environ.get(name, default)))
     except (TypeError, ValueError):
         return default
-
-
-def _fire_campp(wav: np.ndarray, ctx: dict, **extra) -> None:
-    """把 CAM++ 旁路观察丢进后台线程：不阻塞注册、异常不外溢、不改变任何回包。"""
-    ob = STATE.get("campp")
-    if ob is None:
-        return
-    try:
-        t = asyncio.create_task(asyncio.to_thread(
-            campp_observe, ob, wav, {**ctx, **extra}))
-        _BG.add(t)
-        t.add_done_callback(_BG.discard)
-    except Exception as e:                          # noqa: BLE001
-        log.warning("campp schedule failed: %r", e)
 
 
 def _save_enroll(wav: np.ndarray, meta: dict) -> dict | None:
@@ -208,11 +192,17 @@ def _decode_audio(raw: bytes, filename: str) -> np.ndarray:
                      % (filename or "未知文件"))
 
 
-def _save_registration(E: np.ndarray, g: np.ndarray, meta: dict) -> str:
-    """声纹嵌入持久化：<REG_DIR>/<id>.npz + 同名 .json 元数据。"""
+def _save_registration(E: np.ndarray, g: np.ndarray, meta: dict,
+                       spk_emb: np.ndarray | None = None) -> str:
+    """声纹嵌入持久化：<REG_DIR>/<id>.npz + 同名 .json 元数据。
+
+    npz 固定含 E/g/spk_emb（S5 的三路静态条件）；缺 spk_emb 的旧档案不会被列出或加载。
+    """
     os.makedirs(REG_DIR, exist_ok=True)
     rid = "reg_%s_%s" % (time.strftime("%Y%m%d-%H%M%S"), os.urandom(3).hex())
-    np.savez(os.path.join(REG_DIR, rid + ".npz"), E=E, g=g)
+    if spk_emb is None:
+        raise ValueError("S5 注册必须包含 spk_emb")
+    np.savez(os.path.join(REG_DIR, rid + ".npz"), E=E, g=g, spk_emb=spk_emb)
     with open(os.path.join(REG_DIR, rid + ".json"), "w", encoding="utf-8") as f:
         json.dump({**meta, "id": rid}, f, ensure_ascii=False, indent=2)
     log.info("registration saved: %s", rid)
@@ -220,13 +210,17 @@ def _save_registration(E: np.ndarray, g: np.ndarray, meta: dict) -> str:
 
 
 def _load_registration(rid: str):
-    """按 id 读回 (E, g, meta)；id 严格白名单校验，防目录穿越。"""
+    """按 id 读回 (E, g, spk_emb, meta)；id 严格白名单校验，防目录穿越。
+    缺少 spk_emb 的历史档案（旧模型编码）不可用，按「不存在」处理。"""
     if not rid or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rid):
         return None
     p = os.path.join(REG_DIR, rid + ".npz")
     if not os.path.exists(p):
         return None
     d = np.load(p)
+    if "spk_emb" not in d:
+        log.warning("registration %s has no spk_emb (legacy), skip", rid)
+        return None
     meta = {}
     jp = os.path.join(REG_DIR, rid + ".json")
     if os.path.exists(jp):
@@ -235,7 +229,8 @@ def _load_registration(rid: str):
                 meta = json.load(f)
         except (OSError, json.JSONDecodeError):
             pass
-    return d["E"].astype(np.float32), d["g"].astype(np.float32), meta
+    return (d["E"].astype(np.float32), d["g"].astype(np.float32),
+            d["spk_emb"].astype(np.float32), meta)
 
 
 def _list_registrations(limit: int = 50) -> list[dict]:
@@ -247,9 +242,17 @@ def _list_registrations(limit: int = 50) -> list[dict]:
             continue
         try:
             with open(os.path.join(REG_DIR, fn), encoding="utf-8") as f:
-                out.append(json.load(f))
+                m = json.load(f)
         except (OSError, json.JSONDecodeError):
             continue
+        npz = os.path.join(REG_DIR, os.path.splitext(fn)[0] + ".npz")
+        try:
+            with np.load(npz) as z:
+                if "spk_emb" not in z.files:
+                    continue
+        except (OSError, ValueError):
+            continue
+        out.append(m)
     out.sort(key=lambda m: m.get("ts", ""), reverse=True)
     return out[:limit]
 
@@ -274,8 +277,8 @@ def _demo_reg():
             raise DemoAssetMissing(
                 "演示素材缺失；请指定 enroll_id，或先运行 "
                 "backend/tools/make_demo_assets.py 生成 demo 素材") from e
-        E, g, _ = STATE["enroller"].encode(x)
-        STATE["demo_reg"] = (E, g)
+        E, g, spk, _ms = STATE["enroller"].encode_reg(x)
+        STATE["demo_reg"] = (E, g, spk)
     return STATE["demo_reg"]
 
 
@@ -286,11 +289,12 @@ def _wav_header(n_samples: int) -> bytes:
             b"data" + struct.pack("<I", data))
 
 
-def _new_session(E, g, capture=None):
+def _new_session(E, g, spk_emb=None, capture=None):
     """建会话并登记到活跃表：降噪开关走运行期 STATE，而不是启动时的环境变量。"""
     s = StreamSession(os.path.join(MODEL_DIR, "step.onnx"), E, g,
+                      chunk_frames=CHUNK_FRAMES,
                       threads=INFER_THREADS, post_denoise=STATE["post_denoise"],
-                      capture=capture)
+                      capture=capture, spk_emb=spk_emb)
     STATE["active"][id(s)] = s
     return s
 
@@ -304,33 +308,35 @@ def _set_post_denoise(on: bool) -> dict:
         n += 1
     log.info("post_denoise -> %s (active sessions=%d)", bool(on), n)
     return {"post_denoise": bool(on), "active_sessions": n,
-            "floor_db": PD_FLOOR_DB, "ramp_ms": 4 * 32}
+            "floor_db": PD_FLOOR_DB, "ramp_ms": 4 * CHUNK_MS}
 
 
 # 流控参数（可用环境变量覆盖，便于压测对照）
 IN_CAP_MS = _env_ms("VF_IN_MS", 320)        # 输入队列上限，满则丢最旧
 OUT_CAP_MS = _env_ms("VF_OUT_MS", 1000)     # 发送队列上限，满则丢最旧
 LATE_MS = _env_ms("VF_LATE_MS", 150)        # 块在队列里等待超过此值 → 旁路降级
-CHUNK_BUDGET_MS = _env_ms("VF_BUDGET_MS", 32)  # 单块预算，超出记 overrun
-CHUNK_SAMPLES = 4 * HOP                      # 一个推理块 = 32ms = 512 样本
-CHUNK_FRAMES = CHUNK_SAMPLES // HOP          # 4 帧
+# 单块 = S5 交付口径：8 帧 × 8ms = 64ms（块内 7 帧前瞻，算法总延迟 88ms）
+CHUNK_FRAMES = 8
+CHUNK_SAMPLES = CHUNK_FRAMES * HOP
+CHUNK_MS = round(CHUNK_SAMPLES * 1000.0 / SR, 1)
+CHUNK_BUDGET_MS = _env_ms("VF_BUDGET_MS", CHUNK_MS)
 INFER_THREADS = max(1, int(os.environ.get("VF_THREADS", 1)))  # ONNX intra_op 线程数
+
+MODEL_NAME = "S5 · TFMapDualCondLookaheadLite（8帧/64ms 块内前瞻，88ms 总延迟）"
+# 后置降噪默认关：PD 门限按旧模型标定，未针对 S5 重标；VF_POST_DENOISE=1 可显式开启。
+DEFAULT_POST_DENOISE = POST_DENOISE
 
 app = FastAPI(title="Voiceprint Focus · Streaming")
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(), allow_methods=["*"],
                    allow_headers=["*"], allow_credentials=False)
 
 STATE: dict = {"enroller": None, "load_ms": None, "ort": None,
-               "campp": None, "campp_err": "",
-               # 运行中可切的降噪开关：启动值仍取 VF_POST_DENOISE，之后由 /api/config 或 WS config 改
-               "post_denoise": POST_DENOISE,
+               # 运行中可切的降噪开关：启动值取模型默认（S5 默认关），之后由 /api/config 或 WS config 改
+               "post_denoise": DEFAULT_POST_DENOISE,
                # 活跃会话（弱引用，请求结束自动移除）：切换时逐个应用，不需要重建
                "active": weakref.WeakValueDictionary(),
                # 启动自检：拓扑与绑核结果（_load 时填充，health 直接读）
                "topo": {}, "affinity": {}}
-_BG: set[asyncio.Task] = set()      # 旁路后台任务（防止被 GC 提前回收）
-
-
 def _detect_topo() -> dict:
     """用 GetLogicalProcessorInformationEx(RelationProcessorCore) 读物理核/逻辑核/
     SMT/EfficiencyClass，判定大小核并给出 P/E 逻辑 CPU 列表——不写死核号。
@@ -463,10 +469,15 @@ def _load():
     STATE["enroller"] = Enroller(os.path.join(MODEL_DIR, "enroll.onnx"))
     with open(os.path.join(MODEL_DIR, "export_report.json"), encoding="utf-8") as f:
         STATE["export"] = json.load(f)
+    # S5 导出报告用 step_diff_est 表示对齐误差，补一个统一的 pass 供前端展示。
+    if "pass" not in STATE["export"]:
+        STATE["export"]["pass"] = bool(
+            STATE["export"].get("step_diff_est", 1.0) <= 1e-4)
     # 预热：跑一次 step，避免首块包含 JIT/内存分配开销
     warm = StreamSession(os.path.join(MODEL_DIR, "step.onnx"),
                          np.zeros((1, 64, 192), np.float32), np.ones((1, 32), np.float32),
-                         capture=False)
+                         chunk_frames=CHUNK_FRAMES,
+                         spk_emb=np.zeros((1, 192), np.float32), capture=False)
     # 拓扑自检 + 可选绑核（必须在 flush 之前做：flush 会关闭会话，push 将不再推理）
     STATE["topo"] = _detect_topo()
     STATE["affinity"] = _init_affinity(warm)
@@ -474,25 +485,19 @@ def _load():
     warm.flush()
     STATE["load_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     STATE["ort"] = ort.__version__
-    # CAM++ 旁路观察：只加载、只打日志；失败则禁用，不影响注册与开流
-    try:
-        ob = CamppObserver()
-        ob.embed(np.zeros(16000, np.float32))       # 预热，避免首条注册含初始化开销
-        STATE["campp"] = ob
-    except Exception as e:                          # noqa: BLE001
-        STATE["campp"] = None
-        STATE["campp_err"] = repr(e)
-        log.warning("campp bypass disabled: %r", e)
 
 
 @app.get("/api/health")
 def health():
     return {"ok": True, "ort": STATE.get("ort"), "load_ms": STATE.get("load_ms"),
-            "model": "x16_tfmap_causal_bsrnn", "chunk_frames": 4, "chunk_ms": 32,
+            "model": "s5_tfmap_dualcond_lookahead_lite",
+            "model_name": MODEL_NAME,
+            "chunk_frames": CHUNK_FRAMES, "chunk_ms": CHUNK_MS,
+            "alg_latency_ms": STATE.get("export", {}).get("alg_latency_ms"),
             "sr": SR, "infer_threads": INFER_THREADS,
             "onnx_intra_threads": INFER_THREADS, "onnx_inter_threads": 1,
             "post_denoise": STATE["post_denoise"],
-            "post_denoise_env_default": POST_DENOISE,
+            "post_denoise_env_default": DEFAULT_POST_DENOISE,
             "post_denoise_floor_db": PD_FLOOR_DB,
             "post_denoise_ramp_blocks": 4,
             "post_denoise_switchable": True,
@@ -505,12 +510,6 @@ def health():
 
             "enroll_qc": {"cos_min": ENROLL_ID_COS_MIN,
                           "pitch_shift_max_st": ENROLL_PITCH_SHIFT_MAX_ST},
-            "campp_bypass": {"enabled": STATE.get("campp") is not None,
-                             "mode": "observe_only", "enforced": False,
-                             "threshold_ref": CAMPP_THRESHOLD_REF,
-                             "model": CAMPP_MODEL_NAME,
-                             "diag_dir": CAMPP_DIAG_DIR,
-                             "error": STATE.get("campp_err", "")},
             "capture": {"enabled": CAPTURE, "dir": CAPTURE_DIR, "max_s": CAPTURE_MAX_S},
             "enroll_save": {"enabled": ENROLL_SAVE, "dir": ENROLL_DIR,
                             "format": "wav pcm_s16le mono 16k",
@@ -601,33 +600,24 @@ async def enroll_file(file: UploadFile = File(...), name: str = Form("")):
         "ts_compact": time.strftime("%Y%m%d-%H%M%S"),
     })
     saved_name = os.path.basename(saved["wav"]) if saved else ""
-    campp_ctx = {"run_id": "enrollfile-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"),
-                                                 os.urandom(3).hex()),
-                 "split": split_enroll_halves(wav)}
     q = vad_report(wav)
     if not q["ok"]:
         _tag_enroll(saved, outcome="vad_reject", vad=q)
-        _fire_campp(wav, campp_ctx, outcome="vad_reject",
-                    vad_ok=False, vad_reason=q["reason"])
         return JSONResponse({"ok": False, "code": "vad",
                              "message": f"注册音频质检未通过：{q['reason']}",
                              "vad": q, "enroll_saved": saved_name}, status_code=422)
     qc = await asyncio.to_thread(enroll_qc, wav, enroller)
     if not qc["ok"]:
         _tag_enroll(saved, outcome="qc_reject", vad=q, enroll_qc=qc)
-        _fire_campp(wav, campp_ctx, outcome="qc_reject",
-                    vad_ok=True, enroll_qc_ok=False, enroll_qc_code=qc["code"])
         return JSONResponse({"ok": False, "code": qc["code"], "message": qc["hint"],
                              "hint": qc["hint"], "vad": q, "enroll_qc": qc,
                              "enroll_saved": saved_name}, status_code=422)
-    E, g, enc_ms = await asyncio.to_thread(enroller.encode, wav)
+    E, g, spk_emb, enc_ms = await asyncio.to_thread(enroller.encode_reg, wav)
     rid = _save_registration(E, g, {
         "name": name[:64], "source": "file", "filename": (file.filename or "")[:128],
         "duration_s": round(dur, 2), "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "vad": q, "enroll_qc": qc, "archive": saved_name})
+        "vad": q, "enroll_qc": qc, "archive": saved_name}, spk_emb=spk_emb)
     _tag_enroll(saved, outcome="registered", reg_id=rid, vad=q, enroll_qc=qc)
-    _fire_campp(wav, campp_ctx, outcome="registered",
-                vad_ok=True, enroll_qc_ok=True, enroll_qc_code="")
     return {"ok": True, "enroll_id": rid, "duration_s": round(dur, 2),
             "encode_ms": round(enc_ms, 1), "vad": q, "enroll_qc": qc,
             "enroll_saved": saved_name}
@@ -638,14 +628,15 @@ def enroll_list():
     return _list_registrations()
 
 
-def _process_stream(x: np.ndarray, E: np.ndarray, g: np.ndarray, fmt: str):
-    """把整段音频按 32ms 块喂 StreamSession，边算边产出（同步生成器，
-    StreamingResponse 会放到线程池迭代，不阻塞事件循环）。
+def _process_stream(x: np.ndarray, E: np.ndarray, g: np.ndarray,
+                    spk_emb: np.ndarray | None, fmt: str):
+    """把整段音频按 S5 的 64ms 块口径喂 StreamSession，边算边产出
+    （同步生成器，StreamingResponse 会放到线程池迭代，不阻塞事件循环）。
 
     与 WS worker 相同的三态路由（skip/bypass/model），但 waited_ms 恒为 0：
     文件处理没有实时排队，旁路只在停顿段生效（pause_only），不会因排队超时强切。
     输出总长严格等于输入长度（尾部混响余音截断，缺样补零）。"""
-    sess = _new_session(E, g, capture=False)
+    sess = _new_session(E, g, spk_emb, capture=False)
     total = int(len(x))
     state = {"produced": 0}
 
@@ -718,16 +709,18 @@ async def process_file(file: UploadFile = File(...), enroll_id: str = Form(""),
         return JSONResponse({"error": f"文件过长（{dur:.1f}s，上限 {MAX_PROCESS_S:.0f}s）"},
                             status_code=422)
     if x.size < CHUNK_SAMPLES:
-        return JSONResponse({"error": "音频太短（不足一个 32ms 块）"}, status_code=422)
+        return JSONResponse({"error": f"音频太短（不足一个 {CHUNK_MS:.0f}ms 块）"},
+                            status_code=422)
     fmt = "f32" if out_format.strip().lower() == "f32" else "wav"
     if enroll_id:
         reg = _load_registration(enroll_id)
         if reg is None:
-            return JSONResponse({"error": f"注册不存在: {enroll_id}"}, status_code=404)
-        E, g, meta = reg
+            return JSONResponse({"error": f"注册不存在或缺少 spk_emb（请用 S5 重新注册）: "
+                                         f"{enroll_id}"}, status_code=404)
+        E, g, spk_emb, meta = reg
     else:
         try:
-            E, g = _demo_reg()
+            E, g, spk_emb = _demo_reg()
         except DemoAssetMissing as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         meta = {"enroll_id": "", "source": "demo"}
@@ -735,7 +728,7 @@ async def process_file(file: UploadFile = File(...), enroll_id: str = Form(""),
     fname = re.sub(r"[^\w.\-]+", "_", os.path.basename(file.filename or "audio")) + ""
     stem = os.path.splitext(fname)[0] or "audio"
     return StreamingResponse(
-        _process_stream(x, E, g, fmt),
+        _process_stream(x, E, g, spk_emb, fmt),
         media_type="audio/wav" if fmt == "wav" else "application/octet-stream",
         headers={"Content-Disposition":
                  'attachment; filename="processed_%s.%s"' % (stem, fmt)},
@@ -761,15 +754,17 @@ async def ws_endpoint(ws: WebSocket):
     dispatched_frames = 0              # 已派发给推理线程的帧数
     in_cap_samples = max(CHUNK_SAMPLES, int(round(IN_CAP_MS * SR / 1000.0)))
     outq: deque = deque()
-    out_cap = max(1, int(round(OUT_CAP_MS / 32)))
+    out_cap = max(1, int(round(OUT_CAP_MS / CHUNK_MS)))
     drops = {"in_ms": 0.0, "out_ms": 0.0, "skipped_ms": 0.0, "overruns": 0}
     waits: list[float] = []           # RTF 插桩：每块排队等待（ms），仅 VF_PROFILE_OUT 时落盘
     worker_task: asyncio.Task | None = None
     wake = asyncio.Event()
-    model_info = {"name": "实验16 · B2 帧级 TF-Map 条件化因果 BSRNN",
-                  "chunk_frames": 4, "chunk_ms": 32, "sr": SR,
+    _ex = STATE.get("export", {})
+    model_info = {"name": MODEL_NAME, "chunk_frames": CHUNK_FRAMES,
+                  "chunk_ms": CHUNK_MS, "sr": SR,
+                  "alg_latency_ms": _ex.get("alg_latency_ms"),
                   "post_denoise_floor_db": PD_FLOOR_DB,
-                  "export_pass": bool(STATE.get("export", {}).get("pass"))}
+                  "export_pass": bool(_ex.get("pass", _ex.get("step_diff_est", 0) <= 1e-4))}
     flow_info = {"in_cap_ms": IN_CAP_MS, "out_cap_ms": OUT_CAP_MS,
                  "late_ms": LATE_MS, "late_exit_ms": BYPASS_EXIT_MS,
                  "bypass_dwell_ms": BYPASS_DWELL_MS, "xfade_ms": XFADE_MS,
@@ -813,8 +808,8 @@ async def ws_endpoint(ws: WebSocket):
                 break
         carry = np.concatenate([carry, x])
         received += len(x)
-        # 凑满整块（4 帧）再跨线程：跨线程任务从 125/s 降到 31/s，避免 GIL 争用拖慢推理。
-        # 用帧数而非固定 512 样本切块，保证首块也在「第 4 帧可用」的同一时刻派发，
+        # 凑满整块（8 帧）再跨线程：跨线程任务从 125/s 降到 16/s，避免 GIL 争用拖慢推理。
+        # 用帧数而非固定 1024 样本切块，保证首块也在「第 8 帧可用」的同一时刻派发，
         # 算法延迟维持 24ms（若按 512 对齐会在首块多等 384 样本 → 48ms）。
         ready = frames_ready(received)
         if ready - dispatched_frames >= CHUNK_FRAMES:
@@ -838,7 +833,7 @@ async def ws_endpoint(ws: WebSocket):
     def build_stat(st):
         return {**stats_msg(st),
                 "queue_in_ms": round((queued["samples"] + carry.size) * 1000.0 / SR, 1),
-                "queue_out_ms": round(len(outq) * 32.0, 1),
+                "queue_out_ms": round(len(outq) * CHUNK_MS, 1),
                 "dropped_in_ms": round(drops["in_ms"], 1),
                 "dropped_out_ms": round(drops["out_ms"], 1),
                 "skipped_ms": round(drops["skipped_ms"], 1),
@@ -881,11 +876,34 @@ async def ws_endpoint(ws: WebSocket):
                     async with send_lock:
                         await ws.send_text(json.dumps(item, ensure_ascii=False))
             except Exception:  # noqa: BLE001
+                # 发送失败：当前块 + 队列里剩下的音频都发不出去，计入 dropped_out_ms
+                if item.get("__audio"):
+                    drops["out_ms"] += item["out_len"] * 1000.0 / SR
+                purge_out("send_error")
                 return
 
+    def purge_out(reason: str = ""):
+        """清空 outq 里剩余的音频块并计入 dropped_out_ms（控制消息保留）。
+        重连/重新注册、断连、发送异常都会走到这里，避免“块消失但不计数”。"""
+        dropped = 0
+        keep = deque()
+        while outq:
+            it = outq.popleft()
+            if it.get("__audio"):
+                drops["out_ms"] += it["out_len"] * 1000.0 / SR
+                dropped += 1
+            else:
+                keep.append(it)
+        outq.extend(keep)
+        if dropped:
+            print(f"[outq] purge {dropped} blocks ({reason}) "
+                  f"cum_dropped_out_ms={drops['out_ms']:.1f}", flush=True)
+
     async def cancel_worker():
-        """重复 start / 重新注册前先停掉旧消费者，避免两个 worker 争抢同一 inbound。"""
+        """重复 start / 重新注册前先停掉旧消费者，避免两个 worker 争抢同一 inbound。
+        同时清掉上一会话残留的输出块（否则会混进新会话），并计数。"""
         nonlocal worker_task
+        purge_out("cancel_worker")
         if worker_task is not None and not worker_task.done():
             worker_task.cancel()
             try:
@@ -988,11 +1006,12 @@ async def ws_endpoint(ws: WebSocket):
                     reg = _load_registration(eid)
                     if reg is None:
                         await send_json(
-                            {"type": "error", "message": f"注册不存在: {eid}"})
+                            {"type": "error",
+                             "message": f"注册不存在或缺少 spk_emb（请用 S5 重新注册）: {eid}"})
                         continue
-                    Er, gr, meta = reg
+                    Er, gr, spr, meta = reg
                     await cancel_worker()
-                    session = _new_session(Er, gr)
+                    session = _new_session(Er, gr, spr)
                     while not inbound.empty():
                         drop_oldest_in()
                     queued["samples"] = 0
@@ -1021,14 +1040,9 @@ async def ws_endpoint(ws: WebSocket):
                     "model": model_info["name"],
                 })
                 saved_name = os.path.basename(saved["wav"]) if saved else ""
-                campp_ctx = {"run_id": "enroll-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"),
-                                                         os.urandom(3).hex()),
-                             "split": split_enroll_halves(wav)}
                 q = vad_report(wav)
                 if not q["ok"]:
                     _tag_enroll(saved, outcome="vad_reject", vad=q)
-                    _fire_campp(wav, campp_ctx, outcome="vad_reject",
-                                vad_ok=False, vad_reason=q["reason"])
                     mode = "idle"
                     await send_json({"type": "error",
                                      "message": f"注册音频质检未通过：{q['reason']}",
@@ -1038,9 +1052,6 @@ async def ws_endpoint(ws: WebSocket):
                 qc = await asyncio.to_thread(enroll_qc, wav, enroller)
                 if not qc["ok"]:
                     _tag_enroll(saved, outcome="qc_reject", vad=q, enroll_qc=qc)
-                    _fire_campp(wav, campp_ctx, outcome="qc_reject",
-                                vad_ok=True, enroll_qc_ok=False,
-                                enroll_qc_code=qc["code"])
                     mode = "idle"
                     await send_json({"type": "error",
                                      "message": qc["hint"], "code": qc["code"],
@@ -1049,11 +1060,9 @@ async def ws_endpoint(ws: WebSocket):
                                      "enroll_saved": saved_name})
                     continue
                 _tag_enroll(saved, outcome="ready", vad=q, enroll_qc=qc)
-                _fire_campp(wav, campp_ctx, outcome="ready",
-                            vad_ok=True, enroll_qc_ok=True, enroll_qc_code="")
-                E, g, enc_ms = await asyncio.to_thread(enroller.encode, wav)
+                E, g, spk_emb, enc_ms = await asyncio.to_thread(enroller.encode_reg, wav)
                 await cancel_worker()
-                session = _new_session(E, g)
+                session = _new_session(E, g, spk_emb)
                 while not inbound.empty():
                     drop_oldest_in()
                 queued["samples"] = 0
@@ -1105,6 +1114,7 @@ async def ws_endpoint(ws: WebSocket):
         except Exception:  # noqa: BLE001
             pass
     finally:
+        purge_out("disconnect")
         sender_task.cancel()
         if worker_task is not None and not worker_task.done():
             worker_task.cancel()
@@ -1152,16 +1162,17 @@ def _job_tse_long(job, ctx):
     if enroll_id:
         reg = _load_registration(enroll_id)
         if reg is None:
-            raise ValueError(f"注册不存在: {enroll_id}")
-        E, g, _meta = reg
+            raise ValueError(f"注册不存在或缺少 spk_emb（请用 S5 重新注册）: {enroll_id}")
+        E, g, spk_emb, _meta = reg
     else:
-        E, g = _demo_reg()
+        E, g, spk_emb = _demo_reg()
     x = _read_wav_16k(src)
     ctx.progress(0.01)
     try:
         res = longtask.process_file_to_wav(
-            x, E, g, out,
+            x, E, g, out, spk_emb=spk_emb,
             step_path=os.path.join(MODEL_DIR, "step.onnx"),
+            chunk_frames=CHUNK_FRAMES,
             threads=INFER_THREADS,
             post_denoise=STATE["post_denoise"],
             on_progress=lambda p: ctx.progress(0.02 + 0.97 * p),
@@ -1347,7 +1358,8 @@ if os.path.isdir(FRONT_DIR):
 
 def main():
     import uvicorn
-    uvicorn.run("server:app", host="127.0.0.1", port=8000, reload=False)
+    port = int(os.environ.get("VF_PORT", "8000"))
+    uvicorn.run("server:app", host="127.0.0.1", port=port, reload=False)
 
 
 if __name__ == "__main__":

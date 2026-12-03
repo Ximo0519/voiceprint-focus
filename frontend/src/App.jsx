@@ -11,7 +11,7 @@ const SR = 16000;
 // 长流保护：指标/曲线只保留滑窗，导出音频设上限。
 // 修复前这些数组全程累加，且每 300ms 对全量做 sort + Math.max(...arr) 展开，
 // 约 35–70 分钟就会因 JS 实参上限抛 RangeError，指标面板从此不再刷新。
-const MAX_STATS = 1800;            // ≈ 1 分钟（32ms 一块）
+const MAX_STATS = 1000;            // ≈ 1 分钟（64ms 一块）
 const MAX_QUEUE_SAMPLES = 600;     // ≈ 3 分钟（300ms 一点）
 const MAX_TRACK_SAMPLES = 600 * SR; // 导出音频上限 10 分钟（16k 单声道约 38MB）
 const maxOf = (arr) => arr.reduce((m, v) => (v > m ? v : m), -Infinity);
@@ -132,6 +132,7 @@ export default function App() {
   const waveIn = useRef(makeWave());
   const waveOut = useRef(makeWave());
   const feedRef = useRef(null);
+  const paceSkipRef = useRef(0); // 令牌桶因落后时钟而跳过的音频（ms）
   const demoMixRef = useRef(null);
   const enrollStopRef = useRef(null);
   const fileRef = useRef(null);
@@ -154,7 +155,7 @@ export default function App() {
       const c = await r.json();
       if (typeof c.post_denoise === "boolean") setPdOn(c.post_denoise);
       if (c.floor_db != null) setPdFloor(c.floor_db);
-      if (c.ramp_blocks != null) setPdRampMs(c.ramp_blocks * 32);
+      if (c.ramp_blocks != null) setPdRampMs(c.ramp_blocks * 64);
       if (c.active_sessions != null) setPdSessions(c.active_sessions);
     } catch {
       // 回读失败不打断会话；切换失败会由开关操作本身提示
@@ -173,7 +174,7 @@ export default function App() {
         setHealth(h);
         if (typeof h.post_denoise === "boolean") setPdOn(h.post_denoise);
         if (h.post_denoise_floor_db != null) setPdFloor(h.post_denoise_floor_db);
-        if (h.post_denoise_ramp_blocks != null) setPdRampMs(h.post_denoise_ramp_blocks * 32);
+        if (h.post_denoise_ramp_blocks != null) setPdRampMs(h.post_denoise_ramp_blocks * 64);
       })
       .catch(() => setHealth({ ok: false }));
     fetch("/api/demo/list")
@@ -227,6 +228,11 @@ export default function App() {
         skipped: last?.skipped_ms ?? 0,
         overruns: overrunsRef.current,
         clientDrop: clientRef.current?.droppedMs ?? 0,
+        notOpenDrop: clientRef.current?.notOpenMs ?? 0,
+        sentMs: clientRef.current?.sentMs ?? 0,
+        caps: eng?.policy?.stats?.caps ?? 0,
+        capDropMs: eng?.policy?.stats?.capDroppedMs ?? 0,
+        paceSkip: paceSkipRef.current,
       });
     }, 300);
     return () => clearInterval(t);
@@ -531,24 +537,54 @@ export default function App() {
     const mix = demoMixRef.current;
     if (!mix) return;
     destRef.current = "stream";
-    engine().resetQueue();
-    const t0 = performance.now();
+    const eng = engine();
+    eng.resetQueue();
+    // localStorage.vf_pace === "0" 时回到旧行为（按墙钟追平、可突发补发）
+    const paceOn = localStorage.getItem("vf_pace") !== "0";
+    const CAP = 2 * 1024;    // 容量 2 块（128ms，1 块=1024 样本 / 64ms）
+    const BURST = 3 * 1024;  // 落后时钟超过 3 块（192ms）就跳时钟
+    const t0ms = performance.now();
+    const a0 = eng.ctx ? eng.ctx.currentTime : null;
     let sent = 0;
+    let skipMs = 0;
+    paceSkipRef.current = 0;
     const tick = () => {
       if (destRef.current !== "stream") return;
-      const elapsed = performance.now() - t0;
-      const target = Math.min(mix.length, Math.floor((elapsed / 1000) * SR));
-      if (target > sent) {
+      let target;
+      if (paceOn && a0 != null) {
+        // 主时钟 = 音频硬件时钟（AudioContext.currentTime），不是墙钟
+        const due = Math.max(0, eng.ctx.currentTime - a0) * SR;
+        if (due - sent > BURST) {
+          // 落后超过 3 块：跳时钟，不补发（补发就是之前 105s 突发的来源）
+          const skip = due - CAP - sent;
+          if (skip > 0) {
+            sent += skip;
+            skipMs += (skip / SR) * 1000;
+            paceSkipRef.current = skipMs;
+          }
+        }
+        target = Math.min(mix.length, due + CAP); // 最多领先时钟 2 块
+      } else {
+        target = Math.min(mix.length, Math.floor(((performance.now() - t0ms) / 1000) * SR));
+      }
+      const limit = paceOn ? Math.min(target, sent + CAP) : target;
+      if (limit > sent) {
         let pos = sent;
-        while (pos < target) {
-          const n = Math.min(128, target - pos);
+        while (pos < limit) {
+          const n = Math.min(128, limit - pos);
           const chunk = mix.slice(pos, pos + n);
-          clientRef.current?.sendAudio(chunk);
-        pushChunk(inputChunksRef, inSamplesRef, chunk);
+          const ok = clientRef.current?.sendAudio(chunk);
+          pushChunk(inputChunksRef, inSamplesRef, chunk);
           pushWave(waveIn.current, chunk);
+          if (!ok && clientRef.current?.lastReason === "closed") {
+            // 连接已断：不再继续灌入，避免把没发出去的音频算成“输入”
+            setNotice({ kind: "error", text: "连接已断开，已停止推流（未发送的音频已计入本地丢帧）" });
+            stopStreaming();
+            return;
+          }
           pos += n;
         }
-        sent = target;
+        sent = pos;
         setProgress(sent / mix.length);
       }
       if (sent >= mix.length) {
@@ -591,6 +627,7 @@ export default function App() {
 
   const inputSec = inputChunksRef.current.reduce((a, c) => a + c.length, 0) / SR;
   const outSec = outputChunksRef.current.reduce((a, c) => a + c.length, 0) / SR;
+  const sentSec = (clientRef.current?.sentMs ?? 0) / 1000;
 
   const e2e =
     metrics.algoMed != null
@@ -632,7 +669,7 @@ export default function App() {
             </span>
             <span className="badge">ORT {health?.ort || "–"} · CPU</span>
             <span className="badge">16 kHz / win 512 / hop 128</span>
-            <span className="badge">chunk 4 帧 = 32 ms</span>
+            <span className="badge">chunk 8 帧 = 64 ms</span>
             {rtt != null && <span className="badge">RTT {fmt(rtt, 1)} ms</span>}
           </div>
         </div>
@@ -640,13 +677,13 @@ export default function App() {
 
       <main className="stage">
         <header className="vhead">
-          <p className="vhead-sec">实验16 · B2 帧级 TF-Map 条件化因果 BSRNN</p>
+          <p className="vhead-sec">S5 · TFMapDualCondLookaheadLite</p>
           <h1>
-            声纹聚焦<em> · 32ms 实时流式</em>
+            声纹聚焦<em> · 88ms 流式</em>
           </h1>
           <p className="sub">
-            先用 3–5 秒注册目标说话人，再对麦克风/演示音频做逐 32ms 流式选择性提取。
-            监听 + 录制模式，不做全双工。
+            先用 3–5 秒注册目标说话人，再对麦克风/演示音频做逐 64ms 分块流式选择性提取
+            （块内 7 帧前瞻，算法总延迟 88ms）。监听 + 录制模式，不做全双工。
           </p>
         </header>
 
@@ -771,7 +808,7 @@ export default function App() {
               <b>输出后置降噪 {pdOn == null ? "读取中…" : pdOn ? "开启" : "关闭"}</b>
               <span>
                 门限 {pdFloor != null ? `${pdFloor} dB` : "−18 dB"} · 过渡{" "}
-                {Math.round(pdRampMs / 32)} 块 / {pdRampMs} ms
+                {Math.round(pdRampMs / 64)} 块 / {pdRampMs} ms
                 {pdSessions != null ? ` · 活跃会话 ${pdSessions}` : ""}
                 {pdBusy ? " · 正在同步…" : ""}
               </span>
@@ -779,12 +816,12 @@ export default function App() {
           </div>
           <p className="hint">
             语音场景保持开启；音乐/播客类内容建议关闭（会削弱高频）。开流前与流式进行中都可切换，
-            点击后立即作用于所有活跃会话，切换以 {Math.round(pdRampMs / 32)} 块（{pdRampMs}ms）淡入淡出过渡。
+            点击后立即作用于所有活跃会话，切换以 {Math.round(pdRampMs / 64)} 块（{pdRampMs}ms）淡入淡出过渡。
           </p>
           <div className="enroll-bar slim">
             <div className="enroll-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
             <span>
-              进度 {Math.round(progress * 100)}% · 输入 {fmt(inputSec, 1)}s / 输出 {fmt(outSec, 1)}s
+              进度 {Math.round(progress * 100)}% · 输入 {fmt(inputSec, 1)}s / 已发送 {fmt(sentSec, 1)}s / 已接收 {fmt(outSec, 1)}s
             </span>
           </div>
           <div className="row">
@@ -886,8 +923,9 @@ export default function App() {
             <Metric label="已处理" value={metrics.audioS} unit="s" />
           </div>
           <p className="hint">
-            端到端估计 = 算法延迟 + 服务端输入积压 + 上行待发 + RTT/2 + 播放缓冲；算法延迟为“已收样本 − 已发输出”的差值，含 32ms 分块与 STFT 前置量。
-            丢帧：输入 {fmt(metrics.dropIn)} ms / 发送 {fmt(metrics.dropOut)} ms / 本地 {fmt(metrics.clientDrop)} ms；旁路降级 {fmt(metrics.skipped)} ms；超预算块 {metrics.overruns ?? 0} 次；播放欠载 {metrics.underruns ?? 0} 次。
+            端到端估计 = 算法延迟 + 服务端输入积压 + 上行待发 + RTT/2 + 播放缓冲；算法延迟为“已收样本 − 已发输出”的差值，含 64ms 分块与 STFT 前置量。
+            丢帧：服务端入队 {fmt(metrics.dropIn)} ms / 服务端发送队列 {fmt(metrics.dropOut)} ms / 本地未送达 {fmt(metrics.clientDrop)} ms（其中 WS 未连接 {fmt(metrics.notOpenDrop)} ms）；时钟跳块 {fmt(metrics.paceSkip)} ms；播放封顶 {metrics.caps ?? 0} 次、丢弃 {fmt(metrics.capDropMs)} ms；旁路降级 {fmt(metrics.skipped)} ms；超预算块 {metrics.overruns ?? 0} 次；播放欠载 {metrics.underruns ?? 0} 次。
+            口径：输入 = 采集/喂入，已发送 = 成功写入 WS，已接收 = 收到的输出块；输入 = 已发送 + 本地未送达。
           </p>
           {summary && (
             <div className="summary">
@@ -908,9 +946,13 @@ export default function App() {
             </div>
           )}
           <p className="foot">
-            模型：{health?.model || "x16_tfmap_causal_bsrnn"} · 导出校验{" "}
+            模型：{health?.model || "s5_tfmap_dualcond_lookahead_lite"} · 导出校验{" "}
             {health?.export?.pass ? "通过" : "未知"} · ONNX 与 PyTorch 最大误差{" "}
-            {health?.export ? health.export.step_max_abs_diff_est.toExponential(2) : "–"}
+            {health?.export
+              ? ((health.export.step_diff_est ?? health.export.step_max_abs_diff_est) != null
+                  ? (health.export.step_diff_est ?? health.export.step_max_abs_diff_est).toExponential(2)
+                  : "–")
+              : "–"}
           </p>
         </section>
       </div>

@@ -12,6 +12,9 @@ frontend/dist_*/
 node_modules/
 dist/
 dist_*/
+# 发布包需要带已构建前端
+!frontend/dist/
+!frontend/dist/**
 
 # --- 模型权重与二进制（不随仓库分发） ---
 models/
@@ -29,7 +32,6 @@ backend/data/
 .backup/
 backend/enrollments/
 backend/captures/
-backend/campp_diag/
 backend/assets/demo/
 *.wav
 *.flac

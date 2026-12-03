@@ -1,10 +1,12 @@
-"""流式推理引擎：ONNX 单步 + STFT/OLA + 注册编码 + VAD 质量校验。
+"""流式推理引擎（S5）：ONNX 单步 + STFT/OLA + 注册编码 + VAD 质量校验。
 
 设计要点
-- 网络只在 ONNX 里（enroll/step），STFT/iSTFT 在 numpy 侧完成，与训练口径一致；
-- 4 帧（32ms）一组调用 step，等价于训练/评测的 chunk=4 交付口径；
-- LSTM (h,c) 跨 chunk 缓存；OTA 累积与整段 iSTFT 数学等价，只有末尾 16ms 因实时
-  拿不到未来样本（参考实现用 reflect，实时用零补齐）而有差异，交付文档中如实说明。
+- 模型：S5 `TFMapDualCondLookaheadLite`，16.06M 参数 / 分离器 9.87M，分块局部前瞻 S=8；
+- 网络只在 ONNX 里（enroll/step），STFT/iSTFT 在 numpy 侧完成，与训练口径一致
+  （win=512 / hop=128 / 16k，块内 8 帧 = 64ms，算法总延迟 88ms）；
+- step 需要注册侧 spk_emb 条件；E/Emask/g/spk_emb 在注册时算一次，会话内常驻；
+- LSTM (h,c) 跨 chunk 缓存；OLA 累积与整段 iSTFT 数学等价，只有末尾 16ms 因实时
+  拿不到未来样本（参考实现用 reflect，实时用零补齐）而有差异。
 """
 from __future__ import annotations
 
@@ -21,28 +23,20 @@ import onnxruntime as ort
 from dsp import HOP, PAD, SR, WIN, OnlineAnalyzer, OnlineISTFT, analyze_frames, analyze_full
 
 NBAND = 32
-HID = 256
+HID = 192          # S5 的 band_rnn 隐层（2 × feature_dim 96）
 LAYERS = 6
-CHUNK_FRAMES = 4
+CHUNK_FRAMES = 8   # S5：8 帧 × 8ms = 64ms 块（块内 7 帧前瞻，总算法延迟 88ms）
 
-# 每个 session 独立 ORT intra-op 线程池。实测：灌入场景下两路容量有提升（报告 8.6 节），
-# 但长驻进程里开启后单路会退化到 39-41ms/块（同进程单 session A/B 无差异，退化来自
-# 反复建/换池），因此默认关闭；多路灌入压测时再用 VF_PER_SESSION=1 开启。
-_PER_SESSION = os.environ.get("VF_PER_SESSION", "0").strip().lower() not in (
-    "0", "", "false", "no", "off")
-
-# 输出端轻量后置降噪（默认开启，PD_FLOOR=-18dB；VF_POST_DENOISE=0 可关闭）。
-# 复用输入频谱做稳态噪底估计 + 对输出谱减，保留相位，不改变 32ms 时间轴与 OLA 连续性。
-# 2026-11-22 限幅扫描：-18dB 是「帧 p20 压到 -95dBFS 且门控抖动仍为 0」的最后一档；
-# -21/-24 出现抖动与呼吸感。音乐/播客场景建议关闭或退到 -12dB。
-POST_DENOISE = os.environ.get("VF_POST_DENOISE", "1").strip().lower() not in (
+# 输出端轻量后置降噪（S5 默认关闭：PD 门限按旧模型标定，未针对 S5 重标；
+# VF_POST_DENOISE=1 可显式开启）。保留相位，不改变时间轴与 OLA 连续性。
+POST_DENOISE = os.environ.get("VF_POST_DENOISE", "0").strip().lower() not in (
     "0", "", "false", "no", "off")
 
 # RTF 计量插桩：仅在 VF_PROFILE=1 时记录分段时间；默认关闭，不改变推理与输出。
 PROFILE = os.environ.get("VF_PROFILE", "0").strip().lower() not in (
     "0", "", "false", "no", "off")
 PD_BETA = 1.0                # 过减因子
-PD_FLOOR_DB = -18.0          # 增益下限（dB）；2026-11-22 扫描选定 -18
+PD_FLOOR_DB = float(os.environ.get("VF_PD_FLOOR_DB", "-12.0"))  # 增益下限（dB）；同域判噪定为 -12dB
 PD_FLOOR = 10 ** (PD_FLOOR_DB / 20)  # 线性增益下限
 PD_SMOOTH = 0.6              # 帧间增益平滑，抑制 musical noise
 PD_ALPHA = 0.08              # 噪底 EMA 系数（噪声段）
@@ -134,11 +128,8 @@ def make_session(path: str, threads: int = 1) -> ort.InferenceSession:
     so = ort.SessionOptions()
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
-    # 默认多个 session 共享同一个全局 intra-op 线程池（大小由首个 session 决定），
-    # 单路 1 线程时两路并发会争抢同一线程；开启 VF_PER_SESSION=1 可改为每 session
-    # 独立线程池。注意该 ORT 构建中显式赋 False 会导致建 session 失败，故只在开启时设置。
-    if _PER_SESSION:
-        so.use_per_session_threads = True
+    # S5 生产配置固定：denormal 置零，避免浮点非正规数拖慢单核推理。
+    so.add_session_config_entry("session.set_denormal_as_zero", "1")
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     return ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
 
@@ -207,23 +198,47 @@ def enroll_mag(x: np.ndarray):
     return mag, mask
 
 
+def enroll_fbank(x: np.ndarray) -> np.ndarray:
+    """S5 注册侧的 fbank 条件（ECAPA 分支）：kaldi 80 维、25ms/10ms、16k，再按列减均值。
+
+    与训练口径 exp_data.enroll_feat 完全一致。
+    """
+    import torch
+    import torchaudio.compliance.kaldi as kaldi
+    t = torch.from_numpy(np.ascontiguousarray(x, np.float32)).unsqueeze(0)
+    f = kaldi.fbank(t, num_mel_bins=80, frame_length=25, frame_shift=10,
+                    sample_frequency=SR)
+    return (f - f.mean(0)).numpy()[None].astype(np.float32)
+
+
 class Enroller:
+    """S5 注册编码器：mag+mask+fbank → E, g, spk_emb（ECAPA 192 维）。
+
+    step 需要额外的 spk_emb 条件，注册时必须一并编码持久化；仅有 E/g 的旧档案
+    不能用于 S5（编码空间不同），需由留档 wav 重算。
+    """
+
     def __init__(self, onnx_path: str):
         self.sess = make_session(onnx_path)
 
-    def encode(self, x: np.ndarray):
+    def encode_reg(self, x: np.ndarray):
+        """注册编码主接口：(E, g, spk_emb, ms)。"""
         mag, mask = enroll_mag(x)
+        fb = enroll_fbank(x)
         t0 = time.perf_counter()
-        E, g = self.sess.run(None, {"mag": mag, "mask": mask})
-        return E.astype(np.float32), g.astype(np.float32), (time.perf_counter() - t0) * 1000
+        E, g, spk = self.sess.run(None, {"mag": mag, "mask": mask, "fbank": fb})
+        ms = (time.perf_counter() - t0) * 1000
+        return (E.astype(np.float32), g.astype(np.float32),
+                spk.astype(np.float32), ms)
+
+    def encode(self, x: np.ndarray):
+        E, g, _spk, ms = self.encode_reg(x)
+        return E, g, ms
 
     def embed(self, x: np.ndarray) -> np.ndarray:
-        """整段注册音 → 单条 L2 归一化说话人向量（帧级 E 在有效帧上平均）。"""
-        mag, mask = enroll_mag(x)
-        E, _g = self.sess.run(None, {"mag": mag, "mask": mask})
-        v = E[0].astype(np.float64)
-        m = mask[0]
-        v = v[m].mean(axis=0) if m.any() else v.mean(axis=0)
+        """整段注册音 → L2 归一化说话人向量（直接用 spk_emb）。"""
+        _E, _g, spk, _ms = self.encode_reg(x)
+        v = spk[0].astype(np.float64)
         n = float(np.linalg.norm(v))
         return ((v / n) if n > 1e-9 else v).astype(np.float32)
 
@@ -231,7 +246,9 @@ class Enroller:
 # ---------------- 注册校验：同人一致性 + 音高分散 ----------------
 # 两个阈值均由 2026-11-22/enroll-qc/calibrate_enroll_qc.py 实测分布标定（本地 TTS 8 音色），
 # 真实麦克风路径未在标定集内；标定结论与失败模式见同目录 report.md。
-ENROLL_ID_COS_MIN = float(os.environ.get("VF_ENROLL_ID_COS", "0.89"))
+# S5 注册质检：两半音频的 spk_emb 余弦。实测 30 条同人档案落在 0.596~0.729
+# （中位 0.649），异人中位 0.075，故阈值取 0.45；旧 x16 帧级 E 的 0.89 不适用于 ECAPA 向量。
+ENROLL_ID_COS_MIN = float(os.environ.get("VF_ENROLL_ID_COS", "0.45"))
 ENROLL_PITCH_SHIFT_MAX_ST = float(os.environ.get("VF_ENROLL_PITCH_ST", "6.5"))
 ENROLL_PITCH_RANGE = (70.0, 400.0)   # F0 搜索范围（Hz）
 ENROLL_HALF_MIN_S = 0.8              # 切半后每半最短时长
@@ -483,8 +500,11 @@ class StreamSession:
     threads: int = 1
     post_denoise: bool | None = None  # None → 取环境变量 VF_POST_DENOISE
     capture: bool | None = None       # None → 取环境变量 VF_CAPTURE（诊断录制）
+    spk_emb: np.ndarray | None = None  # 注册侧 ECAPA 向量 (1,192)，S5 必需
 
     def __post_init__(self):
+        if self.spk_emb is None:
+            raise ValueError("S5 会话缺少 spk_emb：请用注册编码器 encode_reg() 生成")
         self.sess = make_session(self.step_path, self.threads)
         self.post_denoise = POST_DENOISE if self.post_denoise is None else bool(self.post_denoise)
         # 运行中可切换：pd_target 是目标（0/1），pd_mix 是当前混合系数（4 块内线性过渡）。
@@ -628,6 +648,11 @@ class StreamSession:
             self.cap_files = {"dir": CAPTURE_DIR, "error": str(e)}
 
     # ---- 内部：跑一个 chunk ----
+    def _feed(self, spec_ri: np.ndarray) -> dict:
+        """组装 S5 step 输入（含注册侧 spk_emb 条件）。"""
+        return {"spec_ri": spec_ri, "E": self.E, "emask": self.emask, "g": self.g,
+                "spk_emb": self.spk_emb, "h": self.h, "c": self.c}
+
     def _warm_if_needed(self):
         """跳空/旁路连续太久后，恢复时补喂最近 K 块：只推进 h/c，不产生输出。
 
@@ -646,9 +671,7 @@ class StreamSession:
             frames = self._warm_buf.popleft()
             spec = analyze_frames(frames)[None]
             spec_ri = np.stack([spec.real, spec.imag], axis=1).astype(np.float32)
-            _, self.h, self.c = self.sess.run(None, {
-                "spec_ri": spec_ri, "E": self.E, "emask": self.emask, "g": self.g,
-                "h": self.h, "c": self.c})
+            _, self.h, self.c = self.sess.run(None, self._feed(spec_ri))
             n += 1
         dt = (time.perf_counter() - t0) * 1e3
         self.warm_chunks += n
@@ -668,9 +691,7 @@ class StreamSession:
         if pd_on:
             pin = (spec[0].real ** 2 + spec[0].imag ** 2).astype(np.float32)
         t_prep = time.perf_counter() if PROFILE else 0.0
-        est, self.h, self.c = self.sess.run(None, {
-            "spec_ri": spec_ri, "E": self.E, "emask": self.emask, "g": self.g,
-            "h": self.h, "c": self.c})
+        est, self.h, self.c = self.sess.run(None, self._feed(spec_ri))
         t_run = time.perf_counter() if PROFILE else 0.0
         spec = est[0, 0] + 1j * est[0, 1]
         if pd_on:
@@ -732,15 +753,15 @@ class StreamSession:
 
     def _post_denoise(self, spec: np.ndarray, pin: np.ndarray,
                       mix: float = 1.0) -> np.ndarray:
-        """用输入频谱的稳态噪底对输出做谱减；只改幅度、保留相位。
+        """同域输入功率谱减：用输入噪底 / 输入功率算增益，再施加到输出频谱；只改幅度、保留相位。
 
-        - 噪底只在「输入块能量接近历史最低」时更新（噪声段），语音段不更新，
-          因此不会把目标人声当成噪声学进去；
+        - 噪底只在「输入块能量接近历史最低」时更新（噪声段），语音段不更新；
+        - 使用输入功率 pin 判噪（与 pd_noise 同域），避免拿输入噪底除已被模型压低的输出功率
+          导致高/中 SNR 语音被误判成噪声二次深压或落入 PCM-16 零区；
         - 增益下限 -12dB，帧间平滑，放在 OLA 之前，不改变时间轴。
         - mix<1 时把增益向 1 线性插值（1 + mix*(g-1)），用于开关降噪的过渡；
           平滑状态 pd_gain 仍按完整增益更新，避免过渡期污染后续平滑。
         """
-        pout = (spec.real ** 2 + spec.imag ** 2).astype(np.float32)
         pin_m = pin.mean(axis=1, keepdims=True)          # (257,1) 本块输入功率
         e_in = float(pin.mean())
         if e_in <= PD_SILENT_E:
@@ -757,7 +778,7 @@ class StreamSession:
             self.pd_emin *= 1.0005                        # 约 +0.002dB/块缓慢回升
         if e_in < self.pd_emin * PD_NOISE_RATIO:          # 仅噪声段更新
             self.pd_noise = (1.0 - PD_ALPHA) * self.pd_noise + PD_ALPHA * pin_m
-        gain = np.clip(1.0 - PD_BETA * self.pd_noise / (pout + 1e-12), PD_FLOOR, 1.0)
+        gain = np.clip(1.0 - PD_BETA * self.pd_noise / (pin + 1e-12), PD_FLOOR, 1.0)
         if self.pd_gain is not None:
             gain = PD_SMOOTH * self.pd_gain + (1.0 - PD_SMOOTH) * gain
         self.pd_gain = gain[:, -1:].copy()
@@ -773,7 +794,7 @@ class StreamSession:
         """先喂输入侧停顿判决，返回本块是否「整块按停顿处理」。
 
         跨块边界规则：只要本块内任一 5ms 帧判为语音，整块就按有声处理——块内
-        前段停顿、后段起声时，宁可多缓冲一个块（约 32ms），也不把起声裁进旁路。
+        前段停顿、后段起声时，宁可多缓冲一个块（约 64ms），也不把起声裁进旁路。
         """
         self._fed_chunk_s = len(x) / float(SR)
         if self.pause_ff is None:
@@ -926,7 +947,7 @@ class StreamSession:
     def _bypass_run(self, frames: np.ndarray, skip: bool = False) -> np.ndarray:
         """降级旁路：不做模型推理，STFT→iSTFT 直通，只推进时间轴。
 
-        LSTM 状态 (h,c) 不更新，模型上下文会缺这 32ms；STFT/OLA 照常推进，
+        LSTM 状态 (h,c) 不更新，模型上下文会缺这 64ms；STFT/OLA 照常推进，
         因此输出时间轴连续、不会漂移，也不会出现静音或爆音。
         skip=True 表示这是「跳空帧」（纯静音主动省算力），输出仍是 −6dB 电平
         对齐 + pause 前馈的直通，只是统计上不计入迟到旁路。
@@ -1043,6 +1064,8 @@ class StreamSession:
         out = {
             "chunks": len(self.stats),
             "chunk_frames": self.chunk_frames,
+            "chunk_ms": round(self.chunk_frames * HOP * 1000.0 / SR, 1),
+            "model": "s5_tfmap_dualcond_lookahead_lite",
             "samples_in": self.samples_in,
             "audio_s": round(self.samples_in / SR, 3),
             "compute_total_ms": round(self.total_compute_ms, 1),

@@ -22,7 +22,7 @@ from vmic.audio import (AudioIn, AudioOut, DeviceError, describe, devices,
 from vmic.pipeline import FocusPipeline
 
 _APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_DIR = os.path.join(_APP, "models", "x16_stream")
+MODEL_DIR = os.path.join(_APP, "models", "s5_stream")
 
 
 def _model_paths(model_dir: str) -> tuple[str, str]:
@@ -143,8 +143,8 @@ def cmd_enroll(a) -> int:
               f"(下限 {qc['identity']['cos_min']})，"
               f"音高漂移 {qc['pitch']['shift_st']} 半音", file=sys.stderr)
         return 2
-    E, g, enc_ms = enroller.encode(x)
-    rid = profiles.save(E, g, {
+    E, g, spk_emb, enc_ms = enroller.encode_reg(x)
+    rid = profiles.save(E, g, spk_emb, {
         "name": (a.name or "")[:64], "source": source,
         "duration_s": round(len(x) / SR_MODEL, 2),
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -176,12 +176,13 @@ def _pick_profile(spec: str | None):
 
 def cmd_run(a) -> int:
     step, _ = _model_paths(a.model_dir)
-    E, g, meta = _pick_profile(a.profile)
+    E, g, spk_emb, meta = _pick_profile(a.profile)
     dev_in = resolve(a.input, "in")
     dev_out = resolve(a.output, "out")
     sr_in, sr_out = int(dev_in["sr"]), int(dev_out["sr"])
 
-    pipe = FocusPipeline(step, E, g, sr_in=sr_in, sr_out=sr_out, threads=a.threads,
+    pipe = FocusPipeline(step, E, g, spk_emb, sr_in=sr_in, sr_out=sr_out,
+                         threads=a.threads,
                          post_denoise=(a.post_denoise == "on"), buffer_ms=a.buffer)
     print(f"声纹档案：{meta.get('id', a.profile or '(唯一档案)')}  "
           f"{meta.get('duration_s', '?')}s")

@@ -16,7 +16,6 @@ from dsp import HOP
 from engine import StreamSession
 
 SR = 16000
-CHUNK_SAMPLES = 4 * HOP
 
 
 class Cancelled(Exception):
@@ -29,7 +28,9 @@ def process_file_to_wav(
     g: np.ndarray,
     out_path: str,
     *,
+    spk_emb: np.ndarray,
     step_path: str,
+    chunk_frames: int = 8,
     threads: int = 1,
     post_denoise: bool | None = None,
     on_progress=None,
@@ -37,7 +38,10 @@ def process_file_to_wav(
 ) -> dict:
     x = np.ascontiguousarray(x, np.float32)
     total = int(x.size)
-    sess = StreamSession(step_path, E, g, threads=threads, post_denoise=post_denoise)
+    sess = StreamSession(step_path, E, g, chunk_frames=chunk_frames,
+                         threads=threads, post_denoise=post_denoise,
+                         spk_emb=spk_emb)
+    chunk_samples = chunk_frames * HOP
     produced = 0
     n = 0
     t0 = time.perf_counter()
@@ -69,12 +73,12 @@ def process_file_to_wav(
                 w.writeframes(
                     (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes())
 
-            while n + CHUNK_SAMPLES <= total:
+            while n + chunk_samples <= total:
                 if should_cancel and should_cancel():
                     raise Cancelled()
-                for arr in run_block(x[n:n + CHUNK_SAMPLES]):
+                for arr in run_block(x[n:n + chunk_samples]):
                     emit(arr)
-                n += CHUNK_SAMPLES
+                n += chunk_samples
                 if on_progress:
                     on_progress(min(0.99, n / total))
             if n < total:                      # 末尾不足一块也过模型，避免丢音

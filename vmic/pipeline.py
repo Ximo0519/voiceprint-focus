@@ -19,19 +19,21 @@ import engine
 from vmic.audio import Resampler, SR_MODEL
 from vmic.cpu import bind_current_thread, p_core_affinity
 
-# 单块预算：4 帧 × 8ms = 32ms，与 Web 端一致的交付口径
-CHUNK_MS = 32
+# 单块预算：8 帧 × 8ms = 64ms，与 Web 端一致的 S5 交付口径
+CHUNK_MS = 64
 
 
 class FocusPipeline:
     def __init__(self, step_path: str, E: np.ndarray, g: np.ndarray,
+                 spk_emb: np.ndarray,
                  sr_in: int, sr_out: int, threads: int = 1,
                  post_denoise: bool = True, in_ms: int = 320, out_ms: int = 400,
                  buffer_ms: int = 40):
         self.sr_in = int(sr_in)
         self.sr_out = int(sr_out)
         self.sess = engine.StreamSession(step_path, E, g, threads=threads,
-                                         post_denoise=post_denoise, capture=False)
+                                         post_denoise=post_denoise, capture=False,
+                                         spk_emb=spk_emb)
         self._down = Resampler(self.sr_in, SR_MODEL)
         self._up = Resampler(SR_MODEL, self.sr_out)
         self.block_out = max(1, int(round(self.sr_out * 0.01)))

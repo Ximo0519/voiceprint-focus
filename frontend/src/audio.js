@@ -1,8 +1,8 @@
 const TARGET_SR = 16000;
 const DIAG_MAX_S = 60;
-const BLOCK_S = 0.032;          // 服务端输出块长
+const BLOCK_S = 0.064;          // 服务端输出块长（S5：8 帧 = 64ms）
 const BUF_START_BLOCKS = 1.5;   // 起步 48ms
-const BUF_MIN_BLOCKS = 1;       // 下限 32ms
+const BUF_MIN_BLOCKS = 1;       // 下限 64ms
 const BUF_MAX_BLOCKS = 3;       // 封顶 96ms
 const BUF_RISE_STEP = 0.5;      // 欠载 +0.5 块（48→64→80→96）
 const BUF_FALL_STEP = 0.5;
@@ -80,7 +80,8 @@ export class BufferPolicy {
     this.stats = {
       underruns: 0, underrunsOnVoiced: 0,
       rises: 0, falls: 0, riseOnVoiced: 0, fallOnVoiced: 0,
-      caps: 0, reanchors: 0, reanchorOnVoiced: 0,
+      caps: 0, capDroppedS: 0, capDroppedMs: 0,
+      reanchors: 0, reanchorOnVoiced: 0,
     };
   }
 
@@ -137,14 +138,21 @@ export class BufferPolicy {
       this.lastUnderT = now;
     }
 
+    let trimS = 0;
     if (this.nextTime - now > BUF_MAX_BLOCKS * BLOCK_S) {
-      this.nextTime = now + BUF_MAX_BLOCKS * BLOCK_S;
+      // 封顶：算出要丢的整块时长，交给 AudioEngine 真正停源并前移其余块；
+      // 不再把 nextTime 重锚回去（那会和已排程的块重叠）。
+      const excess = this.nextTime - now - BUF_MAX_BLOCKS * BLOCK_S;
+      trimS = Math.min(this.nextTime - now, Math.ceil(excess / BLOCK_S) * BLOCK_S);
+      this.nextTime -= trimS;
       this.stats.caps += 1;
+      this.stats.capDroppedS += trimS;
+      this.stats.capDroppedMs = Math.round(this.stats.capDroppedS * 1000);
     }
 
     const startAt = this.nextTime;
     this.nextTime += dur;
-    return { startAt, gapMs, fadeIn };
+    return { startAt, gapMs, fadeIn, trimS };
   }
 }
 
@@ -181,7 +189,7 @@ export class AudioEngine {
     this.outGain = null;
     this.nextTime = 0;
     this.policy = new BufferPolicy();
-    this.sources = [];
+    this.sched = [];            // 已排程但未播完的块（封顶时从这里丢最旧）
     this.micStream = null;
     this.micNode = null;
     this.micSrc = null;
@@ -261,7 +269,9 @@ export class AudioEngine {
     if (!this.ctx || !f32.length) return;
     this.diag.push(f32);
     const now = this.ctx.currentTime;
-    const r = this.policy.arrive(now, f32.length / TARGET_SR, blockRmsDb(f32) < SILENT_DB);
+    const dur = f32.length / TARGET_SR;
+    const r = this.policy.arrive(now, dur, blockRmsDb(f32) < SILENT_DB);
+    if (r.trimS > 0) this._trimFront(r.trimS, now);
     const buf = this.ctx.createBuffer(1, f32.length, TARGET_SR);
     buf.copyToChannel(f32, 0);
     if (r.fadeIn) {
@@ -271,14 +281,53 @@ export class AudioEngine {
     }
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(this.outGain);
+    const g = this.ctx.createGain();
+    src.connect(g);
+    g.connect(this.outGain);
     src.start(r.startAt);
+    this.sched.push({ src, g, buf, startAt: r.startAt, dur });
+    if (this.sched.length > 128) this.sched.splice(0, this.sched.length - 128);
     this.nextTime = this.policy.nextTime;
     this.underruns = this.policy.stats.underruns;
     this.queuedSamples += f32.length;
     this.playedSamples += f32.length;
-    this.sources.push(src);
-    if (this.sources.length > 256) this.sources.splice(0, this.sources.length - 256);
+  }
+
+  /**
+   * 封顶丢弃：从最旧的已调度块开始真正丢掉整块——
+   * 未开始的直接 stop；正在播的用 3ms 淡出再停（避免爆音）；
+   * 其余块整体前移同样时长，保持连续，不再出现重锚导致的叠音。
+   */
+  _trimFront(sec, now) {
+    let left = sec;
+    while (left > 1e-6 && this.sched.length) {
+      const e = this.sched[0];
+      if (e.startAt + e.dur <= now) { this.sched.shift(); continue; }
+      if (e.startAt > now + 0.004) {
+        try { e.src.stop(); } catch {}
+      } else {
+        try {
+          e.g.gain.setTargetAtTime(0, now, 0.002);
+          e.src.stop(now + 0.01);
+        } catch {}
+      }
+      this.sched.shift();
+      left -= e.dur;
+      this._shift(e.dur, now);
+    }
+  }
+
+  /** 把剩余已排程块整体前移（重建 source，原 source 不能二次 start）。 */
+  _shift(sec, now) {
+    for (const e of this.sched) {
+      e.startAt = Math.max(now, e.startAt - sec);
+      try { e.src.stop(); } catch {}
+      const s = this.ctx.createBufferSource();
+      s.buffer = e.buf;
+      s.connect(e.g);
+      s.start(e.startAt);
+      e.src = s;
+    }
   }
 
   /** 一次性播放（A/B 试听）。 */
@@ -303,6 +352,10 @@ export class AudioEngine {
   }
 
   resetQueue() {
+    for (const e of this.sched) {
+      try { e.src.stop(); } catch {}
+    }
+    this.sched = [];
     this.policy.reset();
     this.nextTime = this.ctx ? this.ctx.currentTime + 0.02 : 0;
     this.queuedSamples = 0;
