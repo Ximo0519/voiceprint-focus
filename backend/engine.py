@@ -247,7 +247,7 @@ class Enroller:
 # 两个阈值均由 2026-11-22/enroll-qc/calibrate_enroll_qc.py 实测分布标定（本地 TTS 8 音色），
 # 真实麦克风路径未在标定集内；标定结论与失败模式见同目录 report.md。
 # S5 注册质检：两半音频的 spk_emb 余弦。实测 30 条同人档案落在 0.596~0.729
-# （中位 0.649），异人中位 0.075，故阈值取 0.45；旧 x16 帧级 E 的 0.89 不适用于 ECAPA 向量。
+# （中位 0.649），异人中位 0.075，故阈值取 0.45；旧版帧级 E 的 0.89 不适用于 ECAPA 向量。
 ENROLL_ID_COS_MIN = float(os.environ.get("VF_ENROLL_ID_COS", "0.45"))
 ENROLL_PITCH_SHIFT_MAX_ST = float(os.environ.get("VF_ENROLL_PITCH_ST", "6.5"))
 ENROLL_PITCH_RANGE = (70.0, 400.0)   # F0 搜索范围（Hz）
