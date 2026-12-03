@@ -1,8 +1,8 @@
 # voiceprint-focus
 
 实时流式**目标说话人提取**（Target Speaker Extraction, TSE）：给一段注册语音作为声纹提示，
-从单通道 16 kHz 麦克风信号里持续分离出目标说话人，其余人声与环境噪声被抑制。端到端流式、
-64 ms 分块推理（块内 7 帧前瞻，算法总延迟 88 ms），面向单核 CPU 实时场景。
+从单通道 16 kHz 麦克风信号里持续分离出目标说话人，其余人声与环境噪声被抑制。端到端流式推理，
+面向单核 CPU 实时场景。
 
 本仓库是应用的代码侧，包含两个可独立使用的形态：
 
@@ -11,8 +11,8 @@
 | Web 应用 | `backend/server.py` + `frontend/` | FastAPI + WebSocket + ONNX Runtime（CPU），React 前端；支持录制注册、文件注册、实时开流与离线文件处理 |
 | 虚拟麦克风 | `python -m vmic`（Windows） | 采集真实麦克风 → 流式聚焦 → 写入虚拟声卡，供 Discord / Zoom / OBS / 游戏语音选择为麦克风 |
 
-模型为 `TFMapDualCondLookaheadLite`（S5，分块局部前瞻），导出为两个 ONNX：
-`enroll.onnx`（声纹编码）与 `step.onnx`（64 ms 流式分离）。
+模型为 S5（`s5-20261202-b`），导出为两个 ONNX：
+`enroll.onnx`（声纹编码）与 `step.onnx`（流式分离）。
 
 训练与评测方法、推理链路、交付形态的全景图见
 **[docs/methodology.svg](docs/methodology.svg)**。评测数据暂不对外披露。
@@ -47,9 +47,9 @@ pip install -r requirements.txt
 
 ## 获取模型权重
 
-**权重不在本仓库中。** 当前唯一模型为 **S5**（`s5-20261202-b`，
-`TFMapDualCondLookaheadLite`），按 **Research Use Only** 单独分发，包含
-`step.onnx`、`enroll.onnx`、`export_report.json` 与 `LICENSE-WEIGHTS`（权重许可全文）。
+**权重不在本仓库中。** 当前唯一模型为 **S5**（`s5-20261202-b`），
+按 **Research Use Only** 单独分发，包含 `step.onnx`、`enroll.onnx`、
+`export_report.json` 与 `LICENSE-WEIGHTS`（权重许可全文）。
 
 下载：[s5-weights-v1](https://github.com/Ximo0519/voiceprint-focus/releases/tag/s5-weights-v1)
 （附 `SHA256SUMS.txt`，可用 `sha256sum -c` 校验）。
@@ -59,8 +59,8 @@ pip install -r requirements.txt
 ```text
 models/
 ├── s5_stream/
-│   ├── step.onnx          # 流式分离模型（约 36.4 MiB）
-│   ├── enroll.onnx        # 声纹编码模型（约 25.2 MiB）
+│   ├── step.onnx          # 流式分离模型
+│   ├── enroll.onnx        # 声纹编码模型
 │   └── export_report.json # 导出校验报告（服务启动时读取）
 ```
 
@@ -143,15 +143,13 @@ python -m vmic run --output "CABLE Input"
 | 本仓库源代码 | [Apache License 2.0](LICENSE) | 覆盖原创代码与 Apache-2.0 兼容的上游衍生部分；允许商用，须保留署名与修改声明 |
 | 模型权重（S5 / `s5-20261202-b`） | [Research Use Only](LICENSE-WEIGHTS) | 不随仓库分发；**禁止商业使用**；不得标为 MIT / Apache-2.0 |
 
-**本项目是 WeSep 的衍生作品，不是独立复刻或完全独立实现。** 32 带 BSRNN 骨架、
-ResRNN/BSNet 与 STFT/iSTFT 复数掩码张量流衍生自
-[wenet-e2e/WeSep](https://github.com/wenet-e2e/wesep)（`wesep_2024` 分支），
-`ECAPA_TDNN_GLOB_c512` 声纹头衍生/调用
-[wenet-e2e/WeSpeaker](https://github.com/wenet-e2e/wespeaker)（二者均为 Apache-2.0）；
-具体修改点见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+**本项目是 WeSep 的衍生作品，不是独立复刻或完全独立实现。** 骨干网络与复数掩码
+处理衍生自 [wenet-e2e/WeSep](https://github.com/wenet-e2e/wesep)（`wesep_2024` 分支），
+声纹编码头衍生/调用 [wenet-e2e/WeSpeaker](https://github.com/wenet-e2e/wespeaker)
+（二者均为 Apache-2.0）；修改声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-权重不可商用：ESC-50（CC BY-NC 3.0）经 T2 教师蒸馏与 S4→S5 加噪分支进入训练，
-构成非商业硬阻断；VoxCeleb1（CC BY 4.0）经预训练 ECAPA512 形成署名依赖。
+权重不可商用：训练数据包含 ESC-50（CC BY-NC 3.0），构成非商业硬阻断；
+VoxCeleb1（CC BY 4.0）经预训练声纹编码器形成署名依赖。
 上游署名、数据条款与未决事项见 [NOTICE](NOTICE)。
 
 本仓库**不包含**任何模型权重、训练数据、用户录音或第三方音频。

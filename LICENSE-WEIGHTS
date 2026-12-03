@@ -3,8 +3,7 @@ LICENSE-WEIGHTS
 
 适用对象
 --------
-本许可适用于 **S5** 模型权重（导出标识 `s5-20261202-b`，模型类
-`TFMapDualCondLookaheadLite`）：
+本许可适用于本项目的 S5 模型权重（标识 `s5-20261202-b`）：
 
 - `step.onnx`
 - `enroll.onnx`
@@ -39,22 +38,18 @@ LICENSE-WEIGHTS
 
 3. 非商用限制的来源（硬阻断）
 
-3.1 ESC-50 数据集（**CC BY-NC 3.0**，非商业）经 **T2 教师蒸馏**与 **S4 → S5 加噪
-    分支**进入 S5 训练（见 `NOTICE` 第 3.2 节；`exp_data.py` 载入
-    `esc50_16k/train.npy` 作为噪声源）。
+3.1 权重训练数据包含 **ESC-50**，其许可为 **CC BY-NC 3.0**
+    （Creative Commons Attribution-NonCommercial 3.0 Unported，依据其仓库
+    `LICENSE` 原文）。
 3.2 因此，S5 权重属于含非商业许可数据训练产物的衍生分发，**不满足商业再分发
     条件**；即使本仓库代码为 Apache-2.0，也不改变这一结论。
-3.3 ESC-50 的许可为 **CC BY-NC 3.0**（Creative Commons Attribution-NonCommercial
-    3.0 Unported，依据其仓库 `LICENSE` 原文）；“非商业”限制成立。
 
 ---
 
 4. 署名依赖（再分发时必须保留）
 
-4.1 **VoxCeleb1**（CC BY 4.0）→ **WeSpeaker ECAPA512** 预训练 → 本权重。
-    再分发须署名：VoxCeleb、WeSpeaker、WeSep。
-4.2 **WeSep**（Apache-2.0，`wesep_2024` 分支）与 **WeSpeaker**（Apache-2.0）的
-    版权与许可声明需保留，修改点见 `THIRD_PARTY_NOTICES.md`。
+4.1 权重使用在 **VoxCeleb1**（CC BY 4.0）上预训练的 **WeSpeaker** 声纹编码器。
+4.2 再分发须署名 **VoxCeleb / WeSpeaker / WeSep**，并保留其版权与许可声明。
 4.3 本项目是 WeSep 的衍生作品；不得声称权重为“完全独立”或“独立复刻”。
 
 推荐署名文本：

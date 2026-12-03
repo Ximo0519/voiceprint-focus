@@ -1,194 +1,71 @@
 NOTICE
 ======
 
-本项目（voiceprint-focus，实时流式目标说话人提取）当前仅分发单一模型 **S5**
-（导出标识 `s5-20261202-b`，模型类 `TFMapDualCondLookaheadLite`，64 ms 分块、
-块内 7 帧前瞻、算法总延迟 88 ms）。本文件列明代码血缘、上游署名、修改点与
-训练语料的权利状态，供再分发时保留。
+本项目当前仅分发单一模型 **S5**（标识 `s5-20261202-b`）。本文件列明代码与权重的
+许可、上游署名与训练数据的权利状态，供再分发时保留。
 
-说明
-----
-- 本文件只陈述可核验事实与条款，不构成法律意见；无法核实的项目显式标注 **[未锁定]**。
-- **代码**：本仓库原创代码以 **Apache License 2.0**（见 `LICENSE`）授权；衍生自上游
-  Apache-2.0 项目的部分，在保留署名、许可与修改声明的前提下同样可商用。
-- **权重**：单独按 **Research Use Only** 授权（见 `LICENSE-WEIGHTS`），**不得**标为
-  MIT 或 Apache-2.0，**不得**用于商业目的。
+1. 许可分层
+
+- **代码**：本仓库代码以 **Apache License 2.0**（见 `LICENSE`）授权。
+- **权重**：单独按 **Research Use Only** 授权（见 `LICENSE-WEIGHTS`），**不得**
+  标为 MIT 或 Apache-2.0，**不得**用于商业目的。
 - 本项目是 **WeSep 的衍生作品**，不是独立复刻或完全独立实现。
 
----
+2. 上游归属
 
-1. 上游代码血缘
----------------
+2.1 **WeSep**（https://github.com/wenet-e2e/wesep，`wesep_2024` 分支）
+- 许可：Apache License 2.0（上游声明）。该分支根目录 `LICENSE` 此前核验为
+  HTTP 404，分支整体许可意图 **[未锁定]**；上游 commit **[未锁定]**。
+- 本仓库在上游基础上做过修改；按 Apache-2.0 §4(b) 保留“已修改”声明，修改内容
+  以仓库提交历史为准。本仓库不复制、不分发上游源码。
 
-### 1.1 WeSep `wesep_2024` 分支
+2.2 **WeSpeaker**（https://github.com/wenet-e2e/wespeaker）
+- 许可：Apache License 2.0；版权归 wenet-e2e/WeSpeaker 项目贡献者
+  （以该 commit 的 `LICENSE` 为准）；上游 commit **[未锁定]**。
+- 用途：S5 使用其声纹编码头与 VoxCeleb 预训练权重。
 
-来源：https://github.com/wenet-e2e/wesep/tree/wesep_2024
+3. 训练数据权利
 
-用途：32 带频带划分（`band_width = [3]*15 + [6]*10 + [16]*5 + [64, 8]`，合计 32 带）、
-BSRNN / ResRNN / BSNet 骨架、STFT / iSTFT 与复数掩码张量流。
+3.1 **ESC-50**（https://github.com/karoldvl/ESC-50）
+- 许可：**CC BY-NC 3.0**（Creative Commons Attribution-NonCommercial 3.0
+  Unported，依据其仓库 `LICENSE` 原文）。
+- 权重训练数据包含 ESC-50，构成**非商业使用硬阻断**；S5 权重不得用于任何商业目的。
 
-许可：上游声明 Apache License 2.0。**注意**：该分支根目录 `LICENSE` 此前核验为
-HTTP 404（同一路径在 `master` 为 200），文件头声明存在但分支整体许可意图
-**[未锁定]**。上游 commit hash 本轮**未锁定**；训练侧配置记录见
-`wesep_pretrained/config.yaml`。
+3.2 **VoxCeleb1**（https://mm.kaist.ac.kr/datasets/voxceleb/）
+- 许可：CC BY 4.0。
+- 用作声纹编码器的预训练数据；再分发须署名 VoxCeleb / WeSpeaker / WeSep。
+- 原始视频版权仍属原所有者；其商业使用表述 **[未锁定]**。
 
-本仓库对上游实现的修改点（对应 Apache-2.0 §4(b) 的“显著修改声明”）：
+3.3 其他语料
+- AISHELL-1：Apache-2.0；AISHELL-3：条款 **[未锁定]**；MUSAN：CC BY 4.0（本模型未启用）。
+- 上述音频均不随本仓库或权重发布。
 
-1. 时间轴 BLSTM → **单向因果 LSTM**，逐 chunk 缓存 `(h, c)`；
-2. 三处跨时间 GroupNorm → **PerFrameNorm**（逐帧、频率维统计，affine 承接）；
-3. `band_comm` 三段血缘：上游为**双向** `ResRNN`；w14 阶段改为**时间轴单向因果**
-   `CausalResRNN`；S5 确认该轴实为**频带轴**后，在频带轴**恢复双向** LSTM
-   （`BiCommCausalBSNet`），时间轴仍保持单向因果（0 ms 额外延迟）；
-4. **移除 utterance 级 1×192 条件向量广播与原拼接通路**，改为 TF-Map 分支；
-5. 新增**有界前瞻** `la_lstm`（S=8，块内 7 帧前瞻）；
-6. 特征维 128 → 96，mask 3×，BN / Mask 分组化；
-7. 结构化剪枝 + 热启 `init_s5_warm`（按 BN / mask / band_rnn 重要度选 top-96 频带后映射权重）。
+4. 权重分发
 
-义务：保留上游版权与许可声明、标注修改。本仓库**不复制、不分发** WeSep 源码；
-训练脚本通过 `import` 使用外部安装的 WeSep / WeSpeaker。
+- 文件：`step.onnx`、`enroll.onnx`、`export_report.json`；许可见 `LICENSE-WEIGHTS`。
+- 权重为上述上游组件与数据的训练产物，本 NOTICE 的上游署名义务同样适用于权重的
+  再分发。
 
-### 1.2 WeSpeaker `ECAPA_TDNN_GLOB_c512`
+5. 本仓库 / 本 Release 不包含的内容
 
-来源：https://github.com/wenet-e2e/wespeaker
-
-用途：声纹编码头定义与预训练权重调用。配置字段（`wesep_pretrained/config.yaml`）：
-
-```yaml
-spk_model: ECAPA_TDNN_GLOB_c512
-spk_model_init: ./wespeaker_models/voxceleb_ECAPA512/avg_model.pt
-spksInTrain: 251
-```
-
-许可：Apache License 2.0（以 WeSpeaker 仓库 `LICENSE` 为准；上游 commit **[未锁定]**）。
-
-参数量：**文档口径约 6.19M / `models/s5_stream/enroll.onnx` 浮点初始化实测 6.58M**；
-两者统计口径不同（实测值含非声纹常量），**差异原因尚未核实**。
-
-修改点：S5 侧替换/裁剪封装（TF-Map 双条件），ECAPA 定义与冻结状态沿用上游。
-
----
-
-2. 本仓库原创实现（与上游实现区分）
-----------------------------------
-
-- `TFMapBranch`：帧级 TF-Map 条件分支（谱模板门控 + 帧级因果交叉注意力）；
-- `PerFrameNorm`：逐帧归一化，替代跨时间 GroupNorm；
-- 分组化 BN / Mask：按频带分组的一次性 Conv1d 实现；
-- `BiCommCausalBSNet`：时间轴单向 + 频带轴双向的因果 BSNet 块；
-- 有界前瞻 `la_lstm`（S=8）：块内局部前瞻，不引入跨块状态；
-- 结构化剪枝热启 `init_s5_warm`；
-- 蒸馏损失（`s2_distill` 及配套目标）与 ONNX 导出链。
-
-说明：以上实现以项目内 `w14/w16` 脚本与 `exp_models` 首次落地；概念上建立在
-BSRNN 之上，不改变第 1 节的上游署名义务。
-
----
-
-3. 训练语料与权重权利
----------------------
-
-### 3.1 教师 / 学生链路（已核实）
-
-- 非因果教师 **T2**：从同相 `wesep_pretrained` 起步，四路全场景在线混合重训；
-- 因果学生 **S2 / S3 / S4 / S5**：均以 T2 为教师、`s2_distill` 为损失；
-  S5 另由 `init_s5_warm`（T2 + S4 剪枝热启）初始化，训练数据为 `s5_mix`。
-
-来源：`exp_registry.py` 中 T2 / S2 / S3 / S4 / S5 条目。
-
-### 3.2 ESC-50 —— 非商用硬阻断
-
-来源：https://github.com/karoldvl/ESC-50
-
-用途：训练噪声源之一。`exp_data.py` 以 `MV_ESC_NPY=.../esc50_16k/train.npy`
-载入 ESC-50，按 `noise_p` 混入 T2 / S4 / S5 的混合数据。
-
-条款：**CC BY-NC 3.0**（Creative Commons Attribution-NonCommercial 3.0 Unported），
-依据 ESC-50 仓库 `LICENSE` 原文。非商业限制成立；此前记录中的“4.0”为口径笔误，
-已按仓库原文更正为 3.0。
-
-结论：ESC-50 经 **T2 教师蒸馏**与 **S4 → S5 加噪分支**进入 S5 训练，构成
-**非商业使用硬阻断**；S5 权重不得用于任何商业目的。
-
-### 3.3 VoxCeleb1 —— 署名依赖
-
-来源：https://mm.kaist.ac.kr/datasets/voxceleb/
-
-用途：ECAPA512 预训练（`spk_model_init` 指向 `voxceleb_ECAPA512`）与底座训练
-（`spksInTrain: 251`）。
-
-条款：CC BY 4.0（WeSpeaker 文档明确“预训练模型跟随对应数据集的许可”）。
-
-义务：再分发（仅限研究用途）须署名 **VoxCeleb / WeSpeaker / WeSep**。
-
-风险 **[未锁定]**：VoxCeleb 原始视频版权仍属原所有者；镜像页 “research purposes”
-与部分 recipe 文档 “commercial/research” 的表述冲突尚未书面澄清；存在名人
-背书误用风险。
-
-署名文本：
-
-> A. Nagrani, J. S. Chung, A. Zisserman, "VoxCeleb: a large-scale speaker
-> identification dataset", Interspeech 2017. Dataset licensed under CC BY 4.0;
-> copyright remains with the original owners of the video.
-
-### 3.4 AISHELL-1 / AISHELL-3
-
-用途：干净语料。AISHELL-1 为 Apache License 2.0（官方页 / OpenSLR SLR33）；
-AISHELL-3 条款本轮未重新核对 **[未锁定]**。音频不随本仓库或权重发布。
-
-### 3.5 MUSAN
-
-底座配置出现 `noise_lmdb_file: ./musan/lmdb`，但 `noise_prob: 0`，S5 训练链未启用。
-若后续启用，须按 CC BY 4.0 署名。
-
----
-
-4. 运行时依赖（pip / npm 安装，不随仓库再分发）
-----------------------------------------------
-
-| 组件 | 条款 | 出处 |
-|---|---|---|
-| ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime/blob/main/LICENSE |
-| FastAPI / Uvicorn | MIT / BSD-3-Clause | 各自仓库 LICENSE |
-| NumPy / SciPy | BSD-3-Clause | 各自仓库 LICENSE |
-| soundfile / sounddevice | BSD-3-Clause | 各自仓库 LICENSE |
-| React / Vite | MIT | 各自仓库 LICENSE |
-
-若把上述二进制打进 Release，须附各自许可全文。完整依赖清单应在发布前用
-`pip-licenses` / `npx license-checker` 生成。
-
----
-
-5. 权重分发
-
-- `step.onnx`（38,204,947 bytes ≈ 36.4 MiB）、`enroll.onnx`（26,414,478 bytes ≈ 25.2 MiB）、
-  `export_report.json`；
-- 许可：`LICENSE-WEIGHTS`（Research Use Only），**不是** MIT / Apache-2.0；
-- 权重为上述上游组件与数据的训练产物，本 NOTICE 的上游义务同样适用于权重的再分发。
-
----
-
-6. 本仓库 / 本 Release 不包含的内容
-
-- ESC-50、VoxCeleb、AISHELL、MUSAN 的任何音频或标注；
+- 上述数据集的任何音频或标注；
 - 除 S5 权重（单独分发）以外的任何第三方 `.pt` / `.pth` / `.onnx`；
-- 用户录音、注册声纹、`backend/captures/`；
-- 演示音频（`backend/assets/demo/`）。
+- 用户录音、注册声纹与演示音频。
 
-使用者需自行获取上述素材并遵守其许可。
+6. 运行时依赖
 
----
+pip / npm 安装、不随仓库再分发的组件：ONNX Runtime（MIT）、FastAPI / Uvicorn
+（MIT / BSD-3-Clause）、NumPy / SciPy（BSD-3-Clause）、soundfile / sounddevice
+（BSD-3-Clause）、React / Vite（MIT）。若将二进制打入 Release，须附各自许可全文。
 
-7. 未决事项（发布前需逐项确认）
+7. 未决事项
 
-1. WeSep `wesep_2024` 的 commit hash 与分支整体许可意图 —— **[未锁定]**；
-2. WeSpeaker 与 VoxCeleb ECAPA512 预训练包的再分发权、上游 commit —— **[未锁定]**；
-3. VoxCeleb1 商业使用：镜像页与 recipe 文档表述冲突 —— **[未锁定]**；
+1. WeSep commit hash 与分支整体许可意图 —— **[未锁定]**；
+2. WeSpeaker 与 VoxCeleb 预训练包的再分发权、上游 commit —— **[未锁定]**；
+3. VoxCeleb1 商业使用表述冲突 —— **[未锁定]**；
 4. AISHELL-3 条款 —— **[未锁定]**；
 5. 权重许可的管辖法与联系方式 —— **[未锁定]**；
-6. BSRNN / WeSep / VoxCeleb 相关 FTO（专利自由实施）本轮未做 —— **[未锁定]**。
-
-已定稿、不再作为未决项：ESC-50 许可为 **CC BY-NC 3.0**（仓库 LICENSE 原文）；
-ECAPA 参数量按“文档 6.19M / 实测 6.58M”并列呈现，差异原因尚未核实但不影响许可结论。
+6. 相关 FTO（专利自由实施）本轮未做 —— **[未锁定]**。
 
 在上述事项有书面结论前，**不要**把 S5 权重描述为“可商用”，也不要称其受
-Apache-2.0 覆盖。代码侧的 Apache-2.0 授权不受第 7 节影响。
+Apache-2.0 覆盖。代码侧的 Apache-2.0 授权不受本节影响。
