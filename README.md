@@ -51,6 +51,9 @@ pip install -r requirements.txt
 `TFMapDualCondLookaheadLite`），按 **Research Use Only** 单独分发，包含
 `step.onnx`、`enroll.onnx`、`export_report.json` 与 `LICENSE-WEIGHTS`（权重许可全文）。
 
+下载：[s5-weights-v1](https://github.com/Ximo0519/voiceprint-focus/releases/tag/s5-weights-v1)
+（附 `SHA256SUMS.txt`，可用 `sha256sum -c` 校验）。
+
 拿到权重后，放到以下位置：
 
 ```text
