@@ -1,0 +1,86 @@
+LICENSE-WEIGHTS
+===============
+
+适用对象
+--------
+本许可适用于 **S5** 模型权重（导出标识 `s5-20261202-b`，模型类
+`TFMapDualCondLookaheadLite`）：
+
+- `step.onnx`
+- `enroll.onnx`
+- `export_report.json`
+
+许可类型：**Research Use Only（仅限研究用途）**。
+
+> 重要：本权重**不是** MIT、**不是** Apache-2.0，也**不适用**本仓库代码的
+> Apache-2.0 许可。代码与权重分属两套许可，请勿混用。
+
+---
+
+1. 允许的用途
+
+1.1 非商业的学术研究、教学、论文评测与结果复现；
+1.2 为上述目的修改权重，并在**非商业**前提下再分发，但必须：
+  (a) 随附本许可全文；
+  (b) 保留 `NOTICE` / `THIRD_PARTY_NOTICES.md` 中的上游署名；
+  (c) 注明对权重所做的修改。
+
+---
+
+2. 禁止的用途
+
+2.1 任何商业目的，包括但不限于：集成进商业产品、SaaS / API 收费、企业内部
+    商业生产使用、付费咨询交付、再销售或随硬件捆绑销售；
+2.2 移除、隐藏或规避署名与许可声明；
+2.3 用于违法监控、身份冒充，或在未取得说话人单独同意的情况下采集 / 克隆声纹；
+2.4 将本权重描述为 MIT / Apache-2.0，或声称其可无条件商用。
+
+---
+
+3. 非商用限制的来源（硬阻断）
+
+3.1 ESC-50 数据集（**CC BY-NC**，非商业）经 **T2 教师蒸馏**与 **S4 → S5 加噪
+    分支**进入 S5 训练（见 `NOTICE` 第 3.2 节；`exp_data.py` 载入
+    `esc50_16k/train.npy` 作为噪声源）。
+3.2 因此，S5 权重属于含非商业许可数据训练产物的衍生分发，**不满足商业再分发
+    条件**；即使本仓库代码为 Apache-2.0，也不改变这一结论。
+3.3 ESC-50 的具体版本号（仓库原文为 CC BY-NC 3.0，现有口径记为 4.0）仍待确认；
+    无论版本号如何，“非商业”限制均成立。
+
+---
+
+4. 署名依赖（再分发时必须保留）
+
+4.1 **VoxCeleb1**（CC BY 4.0）→ **WeSpeaker ECAPA512** 预训练 → 本权重。
+    再分发须署名：VoxCeleb、WeSpeaker、WeSep。
+4.2 **WeSep**（Apache-2.0，`wesep_2024` 分支）与 **WeSpeaker**（Apache-2.0）的
+    版权与许可声明需保留，修改点见 `THIRD_PARTY_NOTICES.md`。
+4.3 本项目是 WeSep 的衍生作品；不得声称权重为“完全独立”或“独立复刻”。
+
+推荐署名文本：
+
+> This model is a derivative of WeSep (wenet-e2e/WeSep) and uses a speaker
+> encoder from WeSpeaker (wenet-e2e/WeSpeaker). Speaker embeddings were
+> pretrained on VoxCeleb1 (CC BY 4.0), copyright remains with the original
+> owners of the video. Training used ESC-50 (CC BY-NC) as a noise source;
+> therefore this model is released for research use only.
+
+---
+
+5. 无担保与责任限制
+
+5.1 本权重按 **“现状”（AS IS）** 提供，不附带任何明示或默示担保，包括但不限于
+    适销性、特定用途适用性与不侵权担保。
+5.2 权利人不保证权重的性能、稳定性或对特定数据的适用性，也不对使用本权重
+    产生的任何直接或间接损失承担责任。
+5.3 使用者须自行确保其使用场景符合所在地法律（尤其是生物识别与个人信息保护
+    法规），并自行取得必要授权。
+
+---
+
+6. 其他
+
+6.1 本许可**不授予**任何训练数据（ESC-50、VoxCeleb、AISHELL 等）的权利；
+    使用者如需这些数据，须自行获取并遵守其各自许可。
+6.2 本许可不构成法律意见；商业授权、例外许可与条款解释请联系权利人。
+6.3 适用法律与争议解决方式、联系方式：**[待确认]**（发布前由权利人填写）。
